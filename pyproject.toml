@@ -39,6 +39,10 @@ dependencies = [
   "cuvis-ai-core>=0.19.2",
   "cuvis-ai-schemas>=0.8.0",
   "torch>=2.1",
+  # SegMetrics pools its class and false-alarm metrics with torchmetrics, which
+  # pytorch-lightning pulls in anyway; 1.4.0 is the first release whose Jaccard index
+  # metrics take zero_division.
+  "torchmetrics>=1.4.0",
   # torchvision is declared directly so the cuda-group cu128 source pin below keeps the
   # torch/torchvision pair same-build in this checkout; composed child environments receive
   # the host-mirrored build (cuvis-ai-core >= 0.12.1).

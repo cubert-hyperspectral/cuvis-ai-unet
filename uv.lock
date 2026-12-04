@@ -892,6 +892,7 @@ dependencies = [
     { name = "cuvis-ai-core" },
     { name = "cuvis-ai-schemas" },
     { name = "torch" },
+    { name = "torchmetrics" },
     { name = "torchvision" },
 ]
 
@@ -943,6 +944,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "torch", specifier = ">=2.1" },
+    { name = "torchmetrics", specifier = ">=1.4.0" },
     { name = "torchvision" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=6.2.0" },
 ]

@@ -1,28 +1,148 @@
-"""Foreground segmentation metrics as a cuvis-ai METRIC node.
+"""Segmentation metrics over per-pixel class logits as a cuvis-ai METRIC node.
 
-The builtin metric catalog only has ``AnomalyDetectionMetrics`` (binary anomaly); there is
-no multiclass/foreground segmentation IoU/Dice metric node, so this fills that gap. It runs
-at VAL/TEST only and emits foreground-class IoU, Dice and pixel accuracy the same way
-``examples/lentils/_engine.py:evaluate`` computes them (fg = argmax >= 1), so a TensorBoard
-``val`` curve is directly comparable to the reported champion numbers.
+The builtin metric catalog has ``AnomalyDetectionMetrics`` (binary anomaly) but no segmentation
+metric node, so this node fills that gap. It runs at VAL/TEST only. The foreground metrics compare
+``argmax >= 1`` with ``target >= 1`` the same way ``examples/lentils/_engine.py:evaluate`` computes
+them, so a TensorBoard ``val`` curve is comparable to the numbers ``evaluate.py`` reports. Every
+pass also counts false alarms on the frames without objects, and with ``num_classes`` set the node
+adds class-wise IoU and a confusion matrix.
+
+A trainer turns per-batch metrics into one value per pass on one of two paths. A name in
+``POOLED_METRIC_NAMES`` is pooled: cuvis-ai-core's ``GradientTrainer`` logs the live torchmetrics
+object ``pooled_metrics()`` returns and Lightning computes it once at the end of the epoch, and
+``evaluate_split`` (the evaluation after a fit, and the test of a statistical-only trainrun)
+computes the same objects once at the end of its pass. The logged value is then the value pooled
+over the whole pass. Every other name is logged per batch: Lightning averages the batch values
+weighted by the batch size, ``evaluate_split`` takes their plain mean. The class-wise metrics and
+the false-alarm rates are pooled. ``fg_iou``, ``fg_dice`` and ``pixel_acc`` keep the per-batch path
+they had, so their logged value is a mean of batch values, in which a batch without object frames
+counts ``fg_iou`` and ``fg_dice`` as 0. ``compute()`` returns every metric pooled over the pass.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import math
+from typing import Any, cast
 
 import torch
 from cuvis_ai_core.node.node import Node
 from cuvis_ai_schemas.enums import ExecutionStage, NodeCategory, NodeTag
 from cuvis_ai_schemas.execution import Context, Metric
 from cuvis_ai_schemas.pipeline import PortSpec
-from torch import Tensor
+from torch import Tensor, nn
+from torchmetrics import MeanMetric
+from torchmetrics import Metric as TorchMetric
+from torchmetrics.classification import (
+    BinaryJaccardIndex,
+    MulticlassConfusionMatrix,
+    MulticlassJaccardIndex,
+)
 
 _VAL_TEST = {ExecutionStage.VAL, ExecutionStage.TEST}
+_FALSE_ALARM_NAMES = ("false_alarm_frame_rate", "false_alarm_pixel_rate")
+
+
+class _ObjectClassMeanIoU(MulticlassJaccardIndex):
+    """Mean IoU over the object classes 1 to K-1 whose union is not empty.
+
+    ``MulticlassJaccardIndex(average="macro")`` averages the background class too, and its
+    ``ignore_index=0`` would drop the background pixels, where the false positives of the object
+    classes lie. So this keeps the per-class values, NaN for an empty union, and averages classes
+    1 to K-1 that are not NaN.
+    """
+
+    def __init__(self, num_classes: int) -> None:
+        super().__init__(
+            num_classes=num_classes,
+            average="none",
+            zero_division=float("nan"),
+            validate_args=False,
+        )
+
+    def compute(self) -> Tensor:
+        """Mean of the per-class IoU of classes 1 to K-1, NaN classes left out."""
+        return super().compute()[1:].nanmean()
+
+
+class _ClassMetrics(nn.Module):
+    """The class-wise torchmetrics objects of a ``SegMetrics`` with ``num_classes`` set."""
+
+    def __init__(self, num_classes: int) -> None:
+        super().__init__()
+        self.num_classes = num_classes
+        # IoU of object class k on the object frames: argmax == k against target == k. NaN for
+        # an empty union, where torchmetrics reports 0 by default.
+        self.iou = nn.ModuleList(
+            BinaryJaccardIndex(zero_division=float("nan"), validate_args=False)
+            for _ in range(1, num_classes)
+        )
+        self.miou = _ObjectClassMeanIoU(num_classes)
+        self.object_confmat = MulticlassConfusionMatrix(num_classes, validate_args=False)
+        self.clean_confmat = MulticlassConfusionMatrix(num_classes, validate_args=False)
+
+    @property
+    def class_iou(self) -> list[BinaryJaccardIndex]:
+        """The per-class IoU objects, class 1 first."""
+        return [cast(BinaryJaccardIndex, metric) for metric in self.iou]
 
 
 class SegMetrics(Node):
-    """Foreground IoU / Dice / pixel-accuracy over per-pixel class logits."""
+    """Foreground IoU / Dice / pixel-accuracy over per-pixel class logits.
+
+    A frame is an object frame when its target holds a pixel ``>= 1`` and a clean frame
+    otherwise. Foreground means class ``>= 1`` (``argmax >= 1`` for the prediction).
+
+    Parameters
+    ----------
+    num_classes
+        Number of classes K including background 0 (the torchmetrics name). ``None`` (default)
+        reports the foreground metrics and the false-alarm rates only. When set, ``logits`` must
+        have K channels and every target id must lie in 0 to K-1, or ``forward`` raises
+        ``ValueError``.
+    class_names
+        One name per class id, background first (K names), used in the metric names
+        ``iou_<name>``. Needs ``num_classes``; without names the classes are ``class_<k>``.
+
+    Metrics
+    -------
+    ``fg_iou``, ``fg_dice``
+        Per-frame foreground IoU and Dice, averaged over the object frames. Logged per batch.
+    ``pixel_acc``
+        Foreground-binary pixel accuracy over every frame. Logged per batch. With very little
+        foreground it reads close to 1 for almost any model: a sanity floor, so rank models by
+        IoU.
+    ``false_alarm_frame_rate``
+        Fraction of the clean frames with at least one pixel predicted as foreground. Pooled: a
+        ``MeanMetric`` over the clean frames of the pass.
+    ``false_alarm_pixel_rate``
+        Fraction of the clean-frame pixels predicted as foreground. Pooled: a ``MeanMetric`` of
+        each clean frame's fraction, weighted by its pixel count.
+    ``iou_<name>`` (``num_classes`` set)
+        IoU of object class k (1 to K-1) on the object frames, the frame rule of ``fg_iou``.
+        Pooled: a ``BinaryJaccardIndex`` of ``argmax == k`` against ``target == k`` sums the
+        intersections and the unions of the pass.
+    ``miou_objects`` (``num_classes`` set)
+        Mean of the ``iou_<name>`` values over the object classes whose union is not empty.
+        Pooled: a ``MulticlassJaccardIndex`` over the object frames gives the per-class values.
+
+    A value with nothing to count is NaN: ``fg_iou`` and ``fg_dice`` in ``compute()`` for a pass
+    without object frames, the false-alarm rates for a pass without clean frames, ``iou_<name>``
+    of a class whose union over the pass is empty (no target pixel and no predicted pixel of that
+    class on any object frame, such as a class the split does not contain) and ``miou_objects``
+    when every class is NaN. A NaN class is left out of ``miou_objects``; a class that is only
+    predicted has IoU 0 and stays in. ``confusion_matrix()`` returns the K x K pixel counts.
+
+    ``forward`` returns the batch's own values on the ``metrics`` port. A batch reports the
+    false-alarm rates only when it holds clean frames, and ``iou_<name>`` and ``miou_objects`` only
+    where its object frames give them a value, so no batch reports NaN. ``fg_iou`` and
+    ``fg_dice`` keep their earlier per-batch value, 0 for a batch without object frames.
+
+    With ``torch.use_deterministic_algorithms(True)`` torchmetrics counts the class-wise pixels
+    with a comparison table of pixels times K * K entries instead of ``torch.bincount``, which
+    takes gigabytes on megapixel frames; evaluate with deterministic mode off.
+
+    Not exportable: the node runs at VAL/TEST only and returns Python ``Metric`` objects.
+    """
 
     _category = NodeCategory.METRIC
     _tags = frozenset({NodeTag.SEGMENTATION, NodeTag.EVALUATION})
@@ -44,32 +164,85 @@ class SegMetrics(Node):
     # Declared on the class (cuvis-ai-core 0.14.1): metrics run in val/test only.
     EXECUTION_STAGES = frozenset(_VAL_TEST)
 
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
+    # The names the trainer and evaluate_split pool over a pass through pooled_metrics(). The
+    # class-wise names depend on the hparams, so __init__ sets the full set on the instance.
+    POOLED_METRIC_NAMES: frozenset[str] = frozenset(_FALSE_ALARM_NAMES)
+
+    def __init__(
+        self,
+        num_classes: int | None = None,
+        class_names: list[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        if num_classes is not None and (
+            isinstance(num_classes, bool) or not isinstance(num_classes, int) or num_classes < 2
+        ):
+            raise ValueError(
+                "num_classes must be an int >= 2 (background 0 and at least one object class), "
+                f"got {num_classes!r}"
+            )
+        if class_names is not None:
+            class_names = list(class_names)
+            if num_classes is None:
+                raise ValueError("class_names needs num_classes")
+            if len(class_names) != num_classes:
+                raise ValueError(
+                    f"class_names needs one name per class id 0 to {num_classes - 1}, background "
+                    f"first ({num_classes} names), got {len(class_names)}"
+                )
+            if len(set(class_names)) != len(class_names) or not all(
+                isinstance(n, str) and n for n in class_names
+            ):
+                raise ValueError(f"class_names must be distinct, non-empty strings: {class_names}")
+        super().__init__(num_classes=num_classes, class_names=class_names, **kwargs)
+        self.num_classes = num_classes
+        self.class_names = class_names
+
+        # Every pooled metric is a registered torchmetrics module: the pipeline moves it with
+        # the node, and Lightning finds it when the trainer logs it. torchmetrics states are not
+        # persistent, so state_dict() stays empty and older checkpoints still load.
+        self.false_alarm_frame_metric = MeanMetric(nan_strategy="error")
+        self.false_alarm_pixel_metric = MeanMetric(nan_strategy="error")
+        for metric in (self.false_alarm_frame_metric, self.false_alarm_pixel_metric):
+            metric.set_dtype(torch.float64)  # pixel counts stay exact past 2**24 in the sums
+        self.class_metrics = _ClassMetrics(num_classes) if num_classes is not None else None
+        self._iou_names: list[str] = []
+        if num_classes is not None:
+            names = class_names or [f"class_{c}" for c in range(num_classes)]
+            self._iou_names = [f"iou_{name}" for name in names[1:]]
+            self.POOLED_METRIC_NAMES = frozenset(
+                (*_FALSE_ALARM_NAMES, *self._iou_names, "miou_objects")
+            )
         self.reset()
 
     def reset(self) -> None:
-        """Clear the accumulated per-frame scores (call before a fresh eval pass)."""
+        """Clear the pass state: the per-frame scores and every torchmetrics object."""
         self._ious: list[float] = []
         self._dices: list[float] = []
         self._correct_px = 0.0
         self._total_px = 0.0
+        for module in self.modules():
+            if isinstance(module, TorchMetric):
+                module.reset()
 
     @torch.no_grad()
     def forward(
         self, logits: Tensor, targets: Tensor, context: Context | None = None, **_: Any
     ) -> dict[str, Any]:
-        """Foreground (class >= 1) IoU / Dice averaged over object frames + pixel accuracy.
+        """Score one batch and add it to the pass state.
 
-        Returns the per-batch metrics (consumed by the TensorBoard sink; the trainer pools them
-        per epoch). Also accumulates the per-frame scores so ``compute()`` can report the aggregate
-        over a whole eval pass; the accumulators reset at ``batch_idx == 0`` so each val/test pass
-        starts fresh.
+        Returns the batch's own values on the ``metrics`` port (which names a batch reports is
+        in the class docstring) and updates the state that ``compute()``, ``pooled_metrics()``
+        and ``confusion_matrix()`` read. The state resets at ``batch_idx == 0``, so every val or
+        test pass starts fresh.
         """
         batch_idx = getattr(context, "batch_idx", 0)
         if batch_idx == 0:
             self.reset()
-        pred_fg = logits.argmax(dim=-1) >= 1  # [B, H, W]
+        if self.class_metrics is not None:
+            self._check_class_ids(self.class_metrics.num_classes, logits, targets)
+        pred_cls = logits.argmax(dim=-1)  # [B, H, W]
+        pred_fg = pred_cls >= 1
         tgt_fg = targets >= 1
         ious, dices = [], []
         for b in range(pred_fg.shape[0]):
@@ -90,34 +263,130 @@ class SegMetrics(Node):
         stage = getattr(context, "stage", ExecutionStage.VAL)
         epoch = getattr(context, "epoch", 0)
 
-        def _m(n: str, v: float) -> Metric:
-            return Metric(name=n, value=float(v), stage=stage, epoch=epoch, batch_idx=batch_idx)
-
         mean = lambda xs: sum(xs) / len(xs) if xs else 0.0  # noqa: E731
+        values = {"fg_iou": mean(ious), "fg_dice": mean(dices), "pixel_acc": pixel_acc}
+        object_frame = tgt_fg.flatten(1).any(dim=1)  # [B]
+        values.update(self._update_false_alarms(pred_fg[~object_frame]))
+        if self.class_metrics is not None:
+            values.update(
+                self._update_class_metrics(self.class_metrics, targets, pred_cls, object_frame)
+            )
         return {
             "metrics": [
-                _m("fg_iou", mean(ious)),
-                _m("fg_dice", mean(dices)),
-                _m("pixel_acc", pixel_acc),
+                Metric(name=n, value=v, stage=stage, epoch=epoch, batch_idx=batch_idx)
+                for n, v in values.items()
+                if not math.isnan(v)
             ]
         }
 
-    def compute(self) -> dict[str, float]:
-        """Aggregate fg-IoU / fg-Dice (mean over object frames) + pixel accuracy over the pass.
+    def _check_class_ids(self, k: int, logits: Tensor, targets: Tensor) -> None:
+        """Raise ``ValueError`` unless the logits have K channels and the ids lie in 0 to K-1."""
+        if logits.shape[-1] != k:
+            raise ValueError(
+                f"{self.name}: num_classes={k}, but the logits have {logits.shape[-1]} channels"
+            )
+        lowest, highest = torch.stack([targets.min(), targets.max()]).tolist()
+        if lowest < 0 or highest >= k:
+            raise ValueError(
+                f"{self.name}: target ids span {lowest} to {highest}, outside 0 to {k - 1} "
+                f"(num_classes={k})"
+            )
 
-        Read this after a ``Predictor`` test pass (the gold-standard node-metric idiom); ``nan``
-        for fg-IoU/Dice when the pass contained no object frames.
-
-        Note ``pixel_acc`` is *foreground-binary* accuracy (``pred>=1`` vs ``target>=1``), not a
-        multiclass score; with foreground ~0.06 % of pixels it reads ~0.9997 for almost any model,
-        so it is a sanity floor, not a discriminating metric — rank models by fg-IoU/fg-Dice.
-        """
-        mean = lambda xs: sum(xs) / len(xs) if xs else float("nan")  # noqa: E731
+    def _update_false_alarms(self, clean_pred_fg: Tensor) -> dict[str, float]:
+        """Add the batch's clean frames to the false-alarm rates; return the batch's rates."""
+        if clean_pred_fg.shape[0] == 0:
+            return {}
+        alarm_px = clean_pred_fg.flatten(1).sum(dim=1).double()  # foreground pixels per frame
+        frame_px = clean_pred_fg[0].numel()
+        frame_rate = self.false_alarm_frame_metric((alarm_px > 0).double())
+        pixel_rate = self.false_alarm_pixel_metric(alarm_px / frame_px, weight=float(frame_px))
         return {
+            "false_alarm_frame_rate": float(frame_rate),
+            "false_alarm_pixel_rate": float(pixel_rate),
+        }
+
+    def _update_class_metrics(
+        self, cm: _ClassMetrics, targets: Tensor, pred_cls: Tensor, object_frame: Tensor
+    ) -> dict[str, float]:
+        """Add the batch to the class-wise metrics; return the batch's class IoU values."""
+        tgt_cls = targets.long()
+        n_object = int(object_frame.sum())
+        if n_object < object_frame.numel():
+            clean = ~object_frame
+            cm.clean_confmat.update(pred_cls[clean], tgt_cls[clean])
+        if n_object == 0:
+            return {}
+        pred_obj, tgt_obj = pred_cls[object_frame], tgt_cls[object_frame]
+        cm.object_confmat.update(pred_obj, tgt_obj)
+        values = {
+            name: float(metric(pred_obj == c, tgt_obj == c))
+            for c, (name, metric) in enumerate(zip(self._iou_names, cm.class_iou, strict=True), 1)
+        }
+        values["miou_objects"] = float(cm.miou(pred_obj, tgt_obj))
+        return values
+
+    def _pooled_objects(self) -> dict[str, TorchMetric]:
+        """Every pooled torchmetrics object, keyed by metric name."""
+        objects: dict[str, TorchMetric] = {
+            "false_alarm_frame_rate": self.false_alarm_frame_metric,
+            "false_alarm_pixel_rate": self.false_alarm_pixel_metric,
+        }
+        if self.class_metrics is not None:
+            objects.update(zip(self._iou_names, self.class_metrics.class_iou, strict=True))
+            objects["miou_objects"] = self.class_metrics.miou
+        return objects
+
+    def pooled_metrics(self) -> dict[str, TorchMetric]:
+        """Live torchmetrics objects of the pooled metrics, keyed by name.
+
+        The trainer logs each of them with ``on_epoch=True``, so Lightning computes one value
+        over the epoch and then resets the object; ``evaluate_split`` computes them once after
+        its pass. An object is listed once it has seen a batch in the current pass (the
+        false-alarm rates once a batch had clean frames, the class-wise metrics once a batch had
+        object frames), so a pass without such frames logs nothing for it.
+        """
+        return {
+            name: metric
+            for name, metric in self._pooled_objects().items()
+            if metric.update_count > 0
+        }
+
+    def compute(self) -> dict[str, float]:
+        """Every metric pooled over the pass (NaN where there is nothing to count).
+
+        Read this after a ``Predictor`` or ``evaluate_split`` pass. ``fg_iou`` and ``fg_dice``
+        average the per-frame scores of the object frames, ``pixel_acc`` pools the pixel counts,
+        and every pooled name computes its torchmetrics object. After ``GradientTrainer.validate``
+        or ``test`` take the values the trainer returns: Lightning resets the torchmetrics
+        objects once it has logged them, so the pooled names read NaN here afterwards.
+        """
+        nan = float("nan")
+        mean = lambda xs: sum(xs) / len(xs) if xs else nan  # noqa: E731
+        result = {
             "fg_iou": mean(self._ious),
             "fg_dice": mean(self._dices),
-            "pixel_acc": self._correct_px / self._total_px if self._total_px else float("nan"),
+            "pixel_acc": self._correct_px / self._total_px if self._total_px else nan,
         }
+        for name, metric in self._pooled_objects().items():
+            result[name] = float(metric.compute()) if metric.update_count > 0 else nan
+        return result
+
+    def confusion_matrix(self, object_frames_only: bool = False) -> Tensor:
+        """K x K pixel counts of the pass: rows are target classes, columns predicted classes.
+
+        Counts every frame by default; ``object_frames_only=True`` keeps the object frames, the
+        counts behind ``iou_<name>`` and ``miou_objects``. Returns an int64 CPU tensor, all zeros
+        before the first batch. Needs ``num_classes``.
+        """
+        cm = self.class_metrics
+        if cm is None:
+            raise RuntimeError(f"{self.name}: confusion_matrix() needs num_classes")
+        parts = [cm.object_confmat] if object_frames_only else [cm.object_confmat, cm.clean_confmat]
+        counts = torch.zeros(cm.num_classes, cm.num_classes, dtype=torch.int64)
+        for part in parts:
+            if part.update_count > 0:
+                counts += part.compute().cpu()
+        return counts
 
 
 __all__ = ["SegMetrics"]

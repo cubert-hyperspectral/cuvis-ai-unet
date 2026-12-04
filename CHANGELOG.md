@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `SegMetrics` takes `num_classes` and `class_names`; both default to `None`, which keeps the earlier metrics. With `num_classes` set it reports the IoU of every object class on the object frames (frames whose target holds a class >= 1) as `iou_<name>`, or `iou_class_<k>` without names, and their mean as `miou_objects`; a class whose union over the pass is empty reads NaN and stays out of the mean. `confusion_matrix()` returns the pixel counts of the pass. With or without `num_classes`, every pass also reports `false_alarm_frame_rate`, the share of clean frames with at least one pixel predicted as foreground, and `false_alarm_pixel_rate`, the share of clean-frame pixels predicted as foreground. The new metrics are torchmetrics objects named in `POOLED_METRIC_NAMES`, so `GradientTrainer` and `evaluate_split` log their value pooled over the pass, not a mean of batch values; `fg_iou`, `fg_dice` and `pixel_acc` are unchanged. torchmetrics becomes a declared dependency (`torchmetrics>=1.4.0`, the first release whose Jaccard index metrics take `zero_division`); the lock keeps 1.9.0 and only gains the dependency edge.
+
 ### Changed
 
 - The lentils examples (`examples/lentils/`, `examples/diagnostics/`) and the segmentation notebooks read the cu3s recordings directly with cuvis-ai-dataloader's `MultiCu3sDataModule` (`cu3s_multi`) instead of per-frame NPZ. They take the `universe.csv` and `splits/adaclip.json` the HF dataset ships; that split is the legacy segmentation split frame for frame (808 train / 148 val / 180 test). The conversion step and its NPZ copy (about 165 GB for the 1136 frames) are gone.
