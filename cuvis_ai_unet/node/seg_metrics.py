@@ -15,10 +15,6 @@ computes the same objects once at the end of its pass. The logged value is then 
 over the whole pass. Every other name is logged per batch: Lightning averages the batch values
 weighted by the batch size, ``evaluate_split`` takes their plain mean. Every metric of this node
 is pooled, so its logged values do not depend on the batch size and equal ``compute()``.
-
-Before 0.6.0 ``fg_iou``, ``fg_dice`` and ``pixel_acc`` took the per-batch path, and a batch
-without object frames counted ``fg_iou`` and ``fg_dice`` as 0, so their logged values read low and
-moved with the batch size. Curves logged before and after that change are not comparable.
 """
 
 from __future__ import annotations
@@ -82,15 +78,14 @@ class _ClassMetrics(nn.Module):
 
     def __init__(self, num_classes: int) -> None:
         super().__init__()
-        self.num_classes = num_classes
         # IoU of object class k on the object frames: argmax == k against target == k. NaN for
         # an empty union, where torchmetrics reports 0 by default.
         self.iou = nn.ModuleList(
             BinaryJaccardIndex(zero_division=float("nan"), validate_args=False)
             for _ in range(1, num_classes)
         )
+        # Its confmat state is also the object-frame confusion matrix.
         self.miou = _ObjectClassMeanIoU(num_classes)
-        self.object_confmat = MulticlassConfusionMatrix(num_classes, validate_args=False)
         self.clean_confmat = MulticlassConfusionMatrix(num_classes, validate_args=False)
 
     @property
@@ -136,22 +131,22 @@ class SegMetrics(Node):
         the score would move with the number of clean frames. Clean frames count in the
         false-alarm rates instead.
     ``pixel_acc``
-        Foreground-binary pixel accuracy over every frame. Pooled: a ``MeanMetric`` of each
-        frame's accuracy, weighted by its pixel count. With very little foreground it reads close
+        Foreground-binary pixel accuracy over every frame: a ``MeanMetric`` of each frame's
+        accuracy, weighted by its pixel count. With very little foreground it reads close
         to 1 for almost any model: a sanity floor, so rank models by IoU.
     ``false_alarm_frame_rate``
-        Fraction of the clean frames with at least one pixel predicted as foreground. Pooled: a
+        Fraction of the clean frames with at least one pixel predicted as foreground: a
         ``MeanMetric`` over the clean frames of the pass.
     ``false_alarm_pixel_rate``
-        Fraction of the clean-frame pixels predicted as foreground. Pooled: a ``MeanMetric`` of
-        each clean frame's fraction, weighted by its pixel count.
+        Fraction of the clean-frame pixels predicted as foreground: a ``MeanMetric`` of each
+        clean frame's fraction, weighted by its pixel count.
     ``iou_<name>`` (``num_classes`` set)
-        IoU of object class k (1 to K-1) on the object frames, the frame rule of ``fg_iou``.
-        Pooled: a ``BinaryJaccardIndex`` of ``argmax == k`` against ``target == k`` sums the
-        intersections and the unions of the pass.
+        IoU of object class k (1 to K-1) on the object frames, the frame rule of ``fg_iou``: a
+        ``BinaryJaccardIndex`` of ``argmax == k`` against ``target == k`` sums the intersections
+        and the unions of the pass.
     ``miou_objects`` (``num_classes`` set)
-        Mean of the ``iou_<name>`` values over the object classes whose union is not empty.
-        Pooled: a ``MulticlassJaccardIndex`` over the object frames gives the per-class values.
+        Mean of the ``iou_<name>`` values over the object classes whose union is not empty: a
+        ``MulticlassJaccardIndex`` over the object frames gives the per-class values.
 
     A value with nothing to count is NaN: ``fg_iou`` and ``fg_dice`` in ``compute()`` for a pass
     without object frames, the false-alarm rates for a pass without clean frames, ``iou_<name>``
@@ -193,7 +188,8 @@ class SegMetrics(Node):
     EXECUTION_STAGES = frozenset(_VAL_TEST)
 
     # The names the trainer and evaluate_split pool over a pass through pooled_metrics(). The
-    # class-wise names depend on the hparams, so __init__ sets the full set on the instance.
+    # class-wise names depend on the hparams, so __init__ sets the full set on the instance from
+    # _pooled_objects().
     POOLED_METRIC_NAMES: frozenset[str] = frozenset((*_FOREGROUND_NAMES, *_FALSE_ALARM_NAMES))
 
     def __init__(
@@ -264,9 +260,7 @@ class SegMetrics(Node):
         if num_classes is not None:
             names = class_names or [f"class_{c}" for c in range(num_classes)]
             self._iou_names = [f"iou_{name}" for name in names[1:]]
-            self.POOLED_METRIC_NAMES = frozenset(
-                (*_FOREGROUND_NAMES, *_FALSE_ALARM_NAMES, *self._iou_names, "miou_objects")
-            )
+        self.POOLED_METRIC_NAMES = frozenset(self._pooled_objects())
         self.reset()
 
     def reset(self) -> None:
@@ -289,8 +283,8 @@ class SegMetrics(Node):
         batch_idx = getattr(context, "batch_idx", 0)
         if batch_idx == 0:
             self.reset()
-        if self.class_metrics is not None:
-            self._check_class_ids(self.class_metrics.num_classes, logits, targets)
+        if self.num_classes is not None:
+            self._check_class_ids(self.num_classes, logits, targets)
         pred_cls = logits.argmax(dim=-1)  # [B, H, W]
         pred_fg = pred_cls >= 1
         tgt_fg = targets >= 1
@@ -318,7 +312,7 @@ class SegMetrics(Node):
             raise ValueError(
                 f"{self.name}: num_classes={k}, but the logits have {logits.shape[-1]} channels"
             )
-        lowest, highest = torch.stack([targets.min(), targets.max()]).tolist()
+        lowest, highest = (int(v) for v in torch.aminmax(targets))
         if lowest < 0 or highest >= k:
             raise ValueError(
                 f"{self.name}: target ids span {lowest} to {highest}, outside 0 to {k - 1} "
@@ -330,7 +324,7 @@ class SegMetrics(Node):
     ) -> dict[str, float]:
         """Add the batch to ``fg_iou``, ``fg_dice`` and ``pixel_acc``; return its values."""
         frame_px = pred_fg[0].numel()
-        accuracy = (pred_fg == tgt_fg).flatten(1).double().mean(dim=1)  # per frame
+        accuracy = (pred_fg == tgt_fg).flatten(1).sum(dim=1).double() / frame_px  # per frame
         values = {"pixel_acc": float(self.pixel_acc_metric(accuracy, weight=float(frame_px)))}
         if not bool(object_frame.any()):
             return values
@@ -358,15 +352,12 @@ class SegMetrics(Node):
         self, cm: _ClassMetrics, targets: Tensor, pred_cls: Tensor, object_frame: Tensor
     ) -> dict[str, float]:
         """Add the batch to the class-wise metrics; return the batch's class IoU values."""
-        tgt_cls = targets.long()
-        n_object = int(object_frame.sum())
-        if n_object < object_frame.numel():
-            clean = ~object_frame
-            cm.clean_confmat.update(pred_cls[clean], tgt_cls[clean])
-        if n_object == 0:
+        clean = ~object_frame
+        if bool(clean.any()):
+            cm.clean_confmat.update(pred_cls[clean], targets[clean])
+        if not bool(object_frame.any()):
             return {}
-        pred_obj, tgt_obj = pred_cls[object_frame], tgt_cls[object_frame]
-        cm.object_confmat.update(pred_obj, tgt_obj)
+        pred_obj, tgt_obj = pred_cls[object_frame], targets[object_frame]
         values = {
             name: float(metric(pred_obj == c, tgt_obj == c))
             for c, (name, metric) in enumerate(zip(self._iou_names, cm.class_iou, strict=True), 1)
@@ -429,11 +420,11 @@ class SegMetrics(Node):
         cm = self.class_metrics
         if cm is None:
             raise RuntimeError(f"{self.name}: confusion_matrix() needs num_classes")
-        parts = [cm.object_confmat] if object_frames_only else [cm.object_confmat, cm.clean_confmat]
-        counts = torch.zeros(cm.num_classes, cm.num_classes, dtype=torch.int64)
+        parts = [cm.miou] if object_frames_only else [cm.miou, cm.clean_confmat]
+        counts = torch.zeros_like(cm.miou.confmat, device="cpu")
         for part in parts:
             if part.update_count > 0:
-                counts += part.compute().cpu()
+                counts += part.confmat.cpu()
         return counts
 
 
