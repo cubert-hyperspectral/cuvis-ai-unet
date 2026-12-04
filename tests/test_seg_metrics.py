@@ -143,8 +143,9 @@ def test_fg_metrics_are_torchmetrics_objects_on_object_frames_only(aggregation_l
     iou_type = MeanIoU if aggregation_level == "samplewise" else BinaryJaccardIndex
     assert isinstance(node.fg_iou_metric, iou_type)
 
-    # The false alarm on the clean frame B stays out of fg_iou and fg_dice (torchmetrics would
-    # score B as 0 in the samplewise mode if it saw it); it counts in the false-alarm rates.
+    # The false alarm on the clean frame B stays out of fg_iou and fg_dice (fed B, torchmetrics
+    # would score it as a 0 frame in samplewise and as false-positive pixels in global); it
+    # counts in the false-alarm rates.
     only_a = SegMetrics(name="SegMetrics", num_classes=5, aggregation_level=aggregation_level)
     only_a.forward(*_batch("A"), context=_ctx())
     with_b = SegMetrics(name="SegMetrics", num_classes=5, aggregation_level=aggregation_level)

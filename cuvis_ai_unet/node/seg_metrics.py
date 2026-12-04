@@ -131,9 +131,10 @@ class SegMetrics(Node):
         ``fg_dice`` is a ``DiceScore`` with that ``aggregation_level``. ``fg_iou`` is a
         ``MeanIoU`` (``"samplewise"``) or a ``BinaryJaccardIndex`` (``"global"``): ``MeanIoU``
         has no ``aggregation_level`` and always averages per sample. Only the object frames reach
-        them: both torchmetrics classes would score a clean frame with a predicted pixel as 0 in
-        the samplewise mode, so false alarms would enter these metrics in one mode only. Clean
-        frames count in the false-alarm rates instead.
+        them. Fed a clean frame with a predicted pixel, both modes would count the false alarm:
+        ``"samplewise"`` as one more frame scored 0, ``"global"`` as false-positive pixels. So
+        the score would move with the number of clean frames. Clean frames count in the
+        false-alarm rates instead.
     ``pixel_acc``
         Foreground-binary pixel accuracy over every frame. Pooled: a ``MeanMetric`` of each
         frame's accuracy, weighted by its pixel count. With very little foreground it reads close
