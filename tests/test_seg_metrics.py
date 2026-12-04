@@ -29,6 +29,7 @@ H = W = 8
 MANIFEST = Path(__file__).resolve().parents[1] / "plugins.yaml"
 NAMES = ["bg", "a", "b", "c", "d"]  # K = 5 classes for the hand-counted frames
 FALSE_ALARMS = {"false_alarm_frame_rate", "false_alarm_pixel_rate"}
+FOREGROUND = {"fg_iou", "fg_dice", "pixel_acc"}
 
 
 def _logits_from_mask(mask: torch.Tensor, num_classes: int = 2) -> torch.Tensor:
@@ -104,6 +105,12 @@ POOLED = {
     "iou_d": math.nan,  # predicted on clean B only: empty union on the object frames
     "miou_objects": (3 / 4 + 4 / 7 + 0.0) / 3,
 }
+# aggregation_level="global": the foreground pixels of the object frames A and D summed before the ratio.
+# A: target 6 px, predicted 6 px, intersection 5; D: target 4 px, predicted 3 px, intersection 3.
+POOLED_GLOBAL = {**POOLED, "fg_iou": (5 + 3) / (7 + 4), "fg_dice": 2 * (5 + 3) / (6 + 6 + 4 + 3)}
+# The value the per-batch path logged before 0.6.0 for the batches [A, B], [C, F], [D]: the
+# batch [C, F] has no object frame and counted 0, and Lightning weighted the batches by size.
+OLD_LOGGED_FG_IOU = (2 * 5 / 7 + 2 * 0.0 + 1 * 3 / 4) / 5
 # The same metrics as a plain mean of the batch values of the batches [A, B], [C, F], [D].
 BATCH_MEAN = {
     "false_alarm_frame_rate": (1.0 + 0.0) / 2,
@@ -120,8 +127,31 @@ def test_node_contract() -> None:
     assert set(node.execution_stages) == {ExecutionStage.VAL, ExecutionStage.TEST}
     assert set(node.INPUT_SPECS) == {"logits", "targets"}
     assert set(node.OUTPUT_SPECS) == {"metrics"}
-    assert node.POOLED_METRIC_NAMES == FALSE_ALARMS
+    assert node.aggregation_level == "samplewise"
+    assert node.POOLED_METRIC_NAMES == FOREGROUND | FALSE_ALARMS
     assert node.state_dict() == {}
+
+
+@pytest.mark.parametrize("aggregation_level", ["samplewise", "global"])
+def test_fg_metrics_are_torchmetrics_objects_on_object_frames_only(aggregation_level: str) -> None:
+    from torchmetrics.classification import BinaryJaccardIndex
+    from torchmetrics.segmentation import DiceScore, MeanIoU
+
+    node = SegMetrics(name="SegMetrics", aggregation_level=aggregation_level)
+    assert isinstance(node.fg_dice_metric, DiceScore)
+    assert node.fg_dice_metric.aggregation_level == aggregation_level
+    iou_type = MeanIoU if aggregation_level == "samplewise" else BinaryJaccardIndex
+    assert isinstance(node.fg_iou_metric, iou_type)
+
+    # The false alarm on the clean frame B stays out of fg_iou and fg_dice (torchmetrics would
+    # score B as 0 in the samplewise mode if it saw it); it counts in the false-alarm rates.
+    only_a = SegMetrics(name="SegMetrics", num_classes=5, aggregation_level=aggregation_level)
+    only_a.forward(*_batch("A"), context=_ctx())
+    with_b = SegMetrics(name="SegMetrics", num_classes=5, aggregation_level=aggregation_level)
+    with_b.forward(*_batch("A", "B"), context=_ctx())
+    for name in ("fg_iou", "fg_dice"):
+        assert with_b.compute()[name] == pytest.approx(only_a.compute()[name]), name
+    assert with_b.compute()["false_alarm_frame_rate"] == pytest.approx(1.0)
 
 
 def test_port_contract_with_classes() -> None:
@@ -134,9 +164,10 @@ def test_port_contract_with_classes() -> None:
     assert all(isinstance(m, Metric) and isinstance(m.value, float) for m in metrics)
     assert all(m.stage == ExecutionStage.TEST and m.batch_idx == 0 for m in metrics)
     class_wise = {"iou_a", "iou_b", "iou_c", "iou_d", "miou_objects"}
-    assert node.POOLED_METRIC_NAMES == FALSE_ALARMS | class_wise
+    assert node.POOLED_METRIC_NAMES == FOREGROUND | FALSE_ALARMS | class_wise
     # The torchmetrics states are not persistent: checkpoints keep their keys.
     assert node.state_dict() == {}
+    assert SegMetrics(name="SegMetrics", aggregation_level="global").state_dict() == {}
 
 
 def test_perfect_prediction_scores_one() -> None:
@@ -273,7 +304,7 @@ def test_class_absent_from_pass_is_nan_and_left_out_of_mean() -> None:
     assert math.isnan(pooled["false_alarm_frame_rate"])
     assert math.isnan(pooled["false_alarm_pixel_rate"])
     class_wise = {"iou_class_1", "iou_class_2", "iou_class_3", "miou_objects"}
-    assert set(node.pooled_metrics()) == class_wise
+    assert set(node.pooled_metrics()) == FOREGROUND | class_wise
 
 
 def test_pass_of_clean_frames_only() -> None:
@@ -281,30 +312,38 @@ def test_pass_of_clean_frames_only() -> None:
     out = node.forward(*_batch("B", "C"), context=_ctx(0))
     node.forward(*_batch("F"), context=_ctx(1))
 
-    assert set(_by_name(out)) == {"fg_iou", "fg_dice", "pixel_acc"} | FALSE_ALARMS
+    # A batch without object frames reports no fg_iou or fg_dice (before 0.6.0 it reported 0).
+    assert set(_by_name(out)) == {"pixel_acc"} | FALSE_ALARMS
     pooled = node.compute()
     assert pooled["false_alarm_frame_rate"] == pytest.approx(1 / 3)
     assert pooled["false_alarm_pixel_rate"] == pytest.approx(2 / 48)
     for name in ("fg_iou", "fg_dice", "iou_a", "iou_b", "iou_c", "iou_d", "miou_objects"):
         assert math.isnan(pooled[name]), name
     # Only the objects that saw a batch are offered for pooling.
-    assert set(node.pooled_metrics()) == FALSE_ALARMS
+    assert set(node.pooled_metrics()) == {"pixel_acc"} | FALSE_ALARMS
     assert node.confusion_matrix(object_frames_only=True).sum() == 0
     assert node.confusion_matrix()[0].tolist() == [46, 1, 0, 0, 1]
 
 
-def test_batches_pool_to_the_values_of_one_batch() -> None:
-    whole = SegMetrics(name="SegMetrics", num_classes=5, class_names=NAMES)
+@pytest.mark.parametrize(
+    ("aggregation_level", "expected"), [("samplewise", POOLED), ("global", POOLED_GLOBAL)]
+)
+def test_batches_pool_to_the_values_of_one_batch(aggregation_level: str, expected: dict) -> None:
+    kwargs = {"num_classes": 5, "class_names": NAMES, "aggregation_level": aggregation_level}
+    whole = SegMetrics(name="SegMetrics", **kwargs)
     whole.forward(*_batch("A", "B", "C", "D", "F"), context=_ctx())
-    split = SegMetrics(name="SegMetrics", num_classes=5, class_names=NAMES)
+    split = SegMetrics(name="SegMetrics", **kwargs)
     batch_values = [
         _by_name(split.forward(*_batch(*names), context=_ctx(i)))
         for i, names in enumerate(PASS_BATCHES)
     ]
 
     for result in (whole.compute(), split.compute()):
-        assert set(result) == set(POOLED)
-        assert all(_same(result[k], POOLED[k]) for k in POOLED), result
+        assert set(result) == set(expected)
+        assert all(_same(result[k], expected[k]) for k in expected), result
+    # The pooled objects give the same values as compute().
+    pooled_objects = {k: float(m.compute()) for k, m in split.pooled_metrics().items()}
+    assert all(_same(v, expected[k]) for k, v in pooled_objects.items()), pooled_objects
     assert torch.equal(whole.confusion_matrix(), split.confusion_matrix())
     assert torch.equal(
         whole.confusion_matrix(object_frames_only=True),
@@ -327,7 +366,14 @@ def test_reset_at_batch_zero_starts_a_new_pass() -> None:
     assert math.isnan(pooled["iou_a"]) and math.isnan(pooled["iou_c"])
     assert pooled["miou_objects"] == pytest.approx(3 / 4)
     assert math.isnan(pooled["false_alarm_frame_rate"])  # B belonged to the previous pass
-    assert set(node.pooled_metrics()) == {"iou_a", "iou_b", "iou_c", "iou_d", "miou_objects"}
+    assert set(node.pooled_metrics()) == FOREGROUND | {
+        "iou_a",
+        "iou_b",
+        "iou_c",
+        "iou_d",
+        "miou_objects",
+    }
+    assert node.compute()["fg_iou"] == pytest.approx(3 / 4)  # D alone
     assert node.confusion_matrix().sum() == 16
     assert node.confusion_matrix()[2].tolist() == [1, 0, 3, 0, 0]
 
@@ -338,9 +384,8 @@ def test_without_num_classes_keeps_the_old_names_and_adds_false_alarms() -> None
     logits = _logits_from_mask((_batch("A", "B")[0].argmax(dim=-1) >= 1).long())
     out = node.forward(logits, targets, context=_ctx())
 
-    old = {"fg_iou", "fg_dice", "pixel_acc"}
-    assert set(_by_name(out)) == old | FALSE_ALARMS
-    assert set(node.compute()) == old | FALSE_ALARMS
+    assert set(_by_name(out)) == FOREGROUND | FALSE_ALARMS
+    assert set(node.compute()) == FOREGROUND | FALSE_ALARMS
     assert _by_name(out)["fg_iou"] == pytest.approx(5 / 7)  # unchanged definition
     assert node.compute()["false_alarm_pixel_rate"] == pytest.approx(2 / 16)
     with pytest.raises(RuntimeError, match="needs num_classes"):
@@ -357,6 +402,8 @@ def test_without_num_classes_keeps_the_old_names_and_adds_false_alarms() -> None
         ({"num_classes": 3, "class_names": ["bg", "a"]}, "one name per class id"),
         ({"num_classes": 3, "class_names": ["bg", "a", "a"]}, "distinct, non-empty"),
         ({"num_classes": 3, "class_names": ["bg", "a", ""]}, "distinct, non-empty"),
+        ({"aggregation_level": "mean"}, "aggregation_level must be 'samplewise' or 'global'"),
+        ({"aggregation_level": None}, "aggregation_level must be 'samplewise' or 'global'"),
     ],
 )
 def test_invalid_hparams_raise(kwargs: dict, match: str) -> None:
@@ -392,10 +439,12 @@ class _Identity(Node):
         return {"logits": scores}
 
 
-def _metric_pipeline():
+def _metric_pipeline(aggregation_level: str = "samplewise"):
     from cuvis_ai_core.pipeline.pipeline import CuvisPipeline
 
-    seg = SegMetrics(name="seg", num_classes=5, class_names=NAMES)
+    seg = SegMetrics(
+        name="seg", num_classes=5, class_names=NAMES, aggregation_level=aggregation_level
+    )
     pipe = CuvisPipeline("seg_metrics")
     pipe.connect((_Identity(name="identity").outputs.logits, seg.inputs.logits))
     batches = []
@@ -405,26 +454,34 @@ def _metric_pipeline():
     return pipe, seg, batches
 
 
-def test_evaluate_split_reports_the_pooled_values() -> None:
+@pytest.mark.parametrize(
+    ("aggregation_level", "expected"), [("samplewise", POOLED), ("global", POOLED_GLOBAL)]
+)
+def test_evaluate_split_reports_the_pooled_values(aggregation_level: str, expected: dict) -> None:
     from cuvis_ai_core.training.evaluation import evaluate_split
 
-    pipe, seg, batches = _metric_pipeline()
+    pipe, seg, batches = _metric_pipeline(aggregation_level)
     summary = evaluate_split(pipe, batches, stage=ExecutionStage.TEST, metric_nodes=[seg])
 
     assert summary.frames == 5
     pooled = seg.compute()
     for name in seg.POOLED_METRIC_NAMES:
         assert _same(summary.metrics[f"seg/{name}"], pooled[name]), name
-        assert _same(summary.metrics[f"seg/{name}"], POOLED[name]), name
+        assert _same(summary.metrics[f"seg/{name}"], expected[name]), name
 
 
-def test_gradient_trainer_test_logs_the_pooled_values(tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("aggregation_level", "expected"), [("samplewise", POOLED), ("global", POOLED_GLOBAL)]
+)
+def test_gradient_trainer_test_logs_the_pooled_values(
+    tmp_path, aggregation_level: str, expected: dict
+) -> None:
     from cuvis_ai_core.training.trainers import GradientTrainer
     from cuvis_ai_schemas.training import TrainingConfig
     from pytorch_lightning import LightningDataModule
     from torch.utils.data import DataLoader
 
-    pipe, seg, batches = _metric_pipeline()
+    pipe, seg, batches = _metric_pipeline(aggregation_level)
 
     class _TestBatches(LightningDataModule):
         def test_dataloader(self) -> DataLoader:
@@ -444,10 +501,52 @@ def test_gradient_trainer_test_logs_the_pooled_values(tmp_path) -> None:
     )
     (logged,) = trainer.test(ckpt_path=None)
 
+    assert FOREGROUND <= seg.POOLED_METRIC_NAMES
     for name in seg.POOLED_METRIC_NAMES:
-        assert _same(logged[f"seg/{name}"], POOLED[name]), name
+        assert _same(logged[f"seg/{name}"], expected[name]), name
     for name, batch_mean in BATCH_MEAN.items():
         assert logged[f"seg/{name}"] != pytest.approx(batch_mean), name
+    # The clean batch [C, F] no longer pulls fg_iou down.
+    assert logged["seg/fg_iou"] != pytest.approx(OLD_LOGGED_FG_IOU)
+
+
+def test_logged_fg_iou_does_not_depend_on_the_batch_size(tmp_path) -> None:
+    """The same five frames in batches of 1, 2 and 5 log the same pooled fg_iou and fg_dice."""
+    from cuvis_ai_core.pipeline.pipeline import CuvisPipeline
+    from cuvis_ai_core.training.trainers import GradientTrainer
+    from cuvis_ai_schemas.training import TrainingConfig
+    from pytorch_lightning import LightningDataModule
+    from torch.utils.data import DataLoader
+
+    order = ("A", "B", "C", "F", "D")
+    for size in (1, 2, 5):
+        seg = SegMetrics(name="seg", num_classes=5, class_names=NAMES)
+        pipe = CuvisPipeline("seg_metrics")
+        pipe.connect((_Identity(name="identity").outputs.logits, seg.inputs.logits))
+        batches = []
+        for start in range(0, len(order), size):
+            logits, targets = _batch(*order[start : start + size])
+            batches.append({"scores": logits, "targets": targets})
+
+        class _TestBatches(LightningDataModule):
+            def test_dataloader(self, batches=batches) -> DataLoader:
+                return DataLoader(batches, batch_size=None)
+
+        trainer = GradientTrainer(
+            pipeline=pipe,
+            datamodule=_TestBatches(),
+            loss_nodes=[],
+            metric_nodes=[seg],
+            training_config=TrainingConfig(
+                accelerator="cpu",
+                devices=1,
+                default_root_dir=str(tmp_path / str(size)),
+                enable_progress_bar=False,
+            ),
+        )
+        (logged,) = trainer.test(ckpt_path=None)
+        for name in FOREGROUND:
+            assert _same(logged[f"seg/{name}"], POOLED[name]), (size, name)
 
 
 @pytest.mark.integration
@@ -460,7 +559,9 @@ def test_reload_keeps_the_hparams_and_runs_at_val_and_test_only(tmp_path) -> Non
     net = DynUNet(
         name="DynUNet", mode="2d", in_channels=4, num_classes=5, features=(8, 16), tile_size=None
     )
-    seg = SegMetrics(name="SegMetrics", num_classes=5, class_names=NAMES)
+    seg = SegMetrics(
+        name="SegMetrics", num_classes=5, class_names=NAMES, aggregation_level="global"
+    )
     pipe = CuvisPipeline("seg_reload")
     pipe.connect((net.outputs.logits, seg.inputs.logits))
     pipe.save_to_file(str(tmp_path / "p.yaml"), save_weights=True)
@@ -473,6 +574,7 @@ def test_reload_keeps_the_hparams_and_runs_at_val_and_test_only(tmp_path) -> Non
     (loaded,) = [n for n in restored.nodes() if n.name == "SegMetrics"]
     assert isinstance(loaded, SegMetrics)
     assert loaded.num_classes == 5 and loaded.class_names == NAMES
+    assert loaded.aggregation_level == "global"
     assert loaded.POOLED_METRIC_NAMES == seg.POOLED_METRIC_NAMES
 
     targets = torch.zeros(1, 16, 16, dtype=torch.int32)

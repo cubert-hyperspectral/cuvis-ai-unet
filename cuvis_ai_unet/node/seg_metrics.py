@@ -13,10 +13,12 @@ object ``pooled_metrics()`` returns and Lightning computes it once at the end of
 ``evaluate_split`` (the evaluation after a fit, and the test of a statistical-only trainrun)
 computes the same objects once at the end of its pass. The logged value is then the value pooled
 over the whole pass. Every other name is logged per batch: Lightning averages the batch values
-weighted by the batch size, ``evaluate_split`` takes their plain mean. The class-wise metrics and
-the false-alarm rates are pooled. ``fg_iou``, ``fg_dice`` and ``pixel_acc`` keep the per-batch path
-they had, so their logged value is a mean of batch values, in which a batch without object frames
-counts ``fg_iou`` and ``fg_dice`` as 0. ``compute()`` returns every metric pooled over the pass.
+weighted by the batch size, ``evaluate_split`` takes their plain mean. Every metric of this node
+is pooled, so its logged values do not depend on the batch size and equal ``compute()``.
+
+Before 0.6.0 ``fg_iou``, ``fg_dice`` and ``pixel_acc`` took the per-batch path, and a batch
+without object frames counted ``fg_iou`` and ``fg_dice`` as 0, so their logged values read low and
+moved with the batch size. Curves logged before and after that change are not comparable.
 """
 
 from __future__ import annotations
@@ -37,9 +39,20 @@ from torchmetrics.classification import (
     MulticlassConfusionMatrix,
     MulticlassJaccardIndex,
 )
+from torchmetrics.segmentation import DiceScore, MeanIoU
 
 _VAL_TEST = {ExecutionStage.VAL, ExecutionStage.TEST}
+_FOREGROUND_NAMES = ("fg_iou", "fg_dice", "pixel_acc")
 _FALSE_ALARM_NAMES = ("false_alarm_frame_rate", "false_alarm_pixel_rate")
+# The values of torchmetrics.segmentation.DiceScore's aggregation_level (torchmetrics 1.8.0).
+_AGGREGATION_LEVELS = ("samplewise", "global")
+
+
+def _weighted_mean() -> MeanMetric:
+    """A float64 ``MeanMetric`` that raises on NaN: pixel counts stay exact past 2**24."""
+    metric = MeanMetric(nan_strategy="error")
+    metric.set_dtype(torch.float64)
+    return metric
 
 
 class _ObjectClassMeanIoU(MulticlassJaccardIndex):
@@ -102,15 +115,29 @@ class SegMetrics(Node):
     class_names
         One name per class id, background first (K names), used in the metric names
         ``iou_<name>``. Needs ``num_classes``; without names the classes are ``class_<k>``.
+    aggregation_level
+        How ``fg_iou`` and ``fg_dice`` pool the object frames of a pass; the argument and values
+        of ``torchmetrics.segmentation.DiceScore``. ``"samplewise"`` (default): IoU and Dice of
+        each object frame, then their mean, so a small object counts as much as a large one; the
+        rule ``examples/lentils/evaluate.py`` uses. ``"global"``: the foreground pixels of all
+        object frames summed first, IoU = TP / (TP + FP + FN) and Dice = 2TP / (2TP + FP + FN),
+        the rule of ``iou_<name>``; large objects weigh more. The setting is saved in the
+        pipeline yaml, not in the metric name, so compare runs with the same setting.
 
     Metrics
     -------
     ``fg_iou``, ``fg_dice``
-        Per-frame foreground IoU and Dice, averaged over the object frames. Logged per batch.
+        Foreground IoU and Dice over the object frames, pooled by ``aggregation_level``.
+        ``fg_dice`` is a ``DiceScore`` with that ``aggregation_level``. ``fg_iou`` is a
+        ``MeanIoU`` (``"samplewise"``) or a ``BinaryJaccardIndex`` (``"global"``): ``MeanIoU``
+        has no ``aggregation_level`` and always averages per sample. Only the object frames reach
+        them: both torchmetrics classes would score a clean frame with a predicted pixel as 0 in
+        the samplewise mode, so false alarms would enter these metrics in one mode only. Clean
+        frames count in the false-alarm rates instead.
     ``pixel_acc``
-        Foreground-binary pixel accuracy over every frame. Logged per batch. With very little
-        foreground it reads close to 1 for almost any model: a sanity floor, so rank models by
-        IoU.
+        Foreground-binary pixel accuracy over every frame. Pooled: a ``MeanMetric`` of each
+        frame's accuracy, weighted by its pixel count. With very little foreground it reads close
+        to 1 for almost any model: a sanity floor, so rank models by IoU.
     ``false_alarm_frame_rate``
         Fraction of the clean frames with at least one pixel predicted as foreground. Pooled: a
         ``MeanMetric`` over the clean frames of the pass.
@@ -133,9 +160,9 @@ class SegMetrics(Node):
     predicted has IoU 0 and stays in. ``confusion_matrix()`` returns the K x K pixel counts.
 
     ``forward`` returns the batch's own values on the ``metrics`` port. A batch reports the
-    false-alarm rates only when it holds clean frames, and ``iou_<name>`` and ``miou_objects`` only
-    where its object frames give them a value, so no batch reports NaN. ``fg_iou`` and
-    ``fg_dice`` keep their earlier per-batch value, 0 for a batch without object frames.
+    false-alarm rates only when it holds clean frames, and ``fg_iou``, ``fg_dice``,
+    ``iou_<name>`` and ``miou_objects`` only where its object frames give them a value, so no
+    batch reports NaN.
 
     With ``torch.use_deterministic_algorithms(True)`` torchmetrics counts the class-wise pixels
     with a comparison table of pixels times K * K entries instead of ``torch.bincount``, which
@@ -166,14 +193,19 @@ class SegMetrics(Node):
 
     # The names the trainer and evaluate_split pool over a pass through pooled_metrics(). The
     # class-wise names depend on the hparams, so __init__ sets the full set on the instance.
-    POOLED_METRIC_NAMES: frozenset[str] = frozenset(_FALSE_ALARM_NAMES)
+    POOLED_METRIC_NAMES: frozenset[str] = frozenset((*_FOREGROUND_NAMES, *_FALSE_ALARM_NAMES))
 
     def __init__(
         self,
         num_classes: int | None = None,
         class_names: list[str] | None = None,
+        aggregation_level: str = "samplewise",
         **kwargs: Any,
     ) -> None:
+        if aggregation_level not in _AGGREGATION_LEVELS:
+            raise ValueError(
+                f"aggregation_level must be 'samplewise' or 'global', got {aggregation_level!r}"
+            )
         if num_classes is not None and (
             isinstance(num_classes, bool) or not isinstance(num_classes, int) or num_classes < 2
         ):
@@ -194,33 +226,50 @@ class SegMetrics(Node):
                 isinstance(n, str) and n for n in class_names
             ):
                 raise ValueError(f"class_names must be distinct, non-empty strings: {class_names}")
-        super().__init__(num_classes=num_classes, class_names=class_names, **kwargs)
+        super().__init__(
+            num_classes=num_classes,
+            class_names=class_names,
+            aggregation_level=aggregation_level,
+            **kwargs,
+        )
         self.num_classes = num_classes
         self.class_names = class_names
+        self.aggregation_level = aggregation_level
 
         # Every pooled metric is a registered torchmetrics module: the pipeline moves it with
         # the node, and Lightning finds it when the trainer logs it. torchmetrics states are not
         # persistent, so state_dict() stays empty and older checkpoints still load.
-        self.false_alarm_frame_metric = MeanMetric(nan_strategy="error")
-        self.false_alarm_pixel_metric = MeanMetric(nan_strategy="error")
-        for metric in (self.false_alarm_frame_metric, self.false_alarm_pixel_metric):
-            metric.set_dtype(torch.float64)  # pixel counts stay exact past 2**24 in the sums
+        # The foreground metrics see the binary mask as two class ids, background 0 left out.
+        # Object frames always hold target pixels, so no ratio divides by zero.
+        self.fg_dice_metric = DiceScore(
+            num_classes=2,
+            include_background=False,
+            average="macro",  # one class left, so no effect; set to skip the micro-default warning
+            aggregation_level=aggregation_level,
+            input_format="index",
+        )
+        self.fg_iou_metric: TorchMetric
+        if aggregation_level == "samplewise":
+            self.fg_iou_metric = MeanIoU(
+                num_classes=2, include_background=False, input_format="index"
+            )
+        else:  # MeanIoU has no global mode: the pixel-pooled IoU of iou_<name>
+            self.fg_iou_metric = BinaryJaccardIndex(validate_args=False)
+        self.pixel_acc_metric = _weighted_mean()
+        self.false_alarm_frame_metric = _weighted_mean()
+        self.false_alarm_pixel_metric = _weighted_mean()
         self.class_metrics = _ClassMetrics(num_classes) if num_classes is not None else None
         self._iou_names: list[str] = []
         if num_classes is not None:
             names = class_names or [f"class_{c}" for c in range(num_classes)]
             self._iou_names = [f"iou_{name}" for name in names[1:]]
             self.POOLED_METRIC_NAMES = frozenset(
-                (*_FALSE_ALARM_NAMES, *self._iou_names, "miou_objects")
+                (*_FOREGROUND_NAMES, *_FALSE_ALARM_NAMES, *self._iou_names, "miou_objects")
             )
         self.reset()
 
     def reset(self) -> None:
-        """Clear the pass state: the per-frame scores and every torchmetrics object."""
-        self._ious: list[float] = []
-        self._dices: list[float] = []
-        self._correct_px = 0.0
-        self._total_px = 0.0
+        """Clear the pass state: every torchmetrics object."""
         for module in self.modules():
             if isinstance(module, TorchMetric):
                 module.reset()
@@ -244,28 +293,11 @@ class SegMetrics(Node):
         pred_cls = logits.argmax(dim=-1)  # [B, H, W]
         pred_fg = pred_cls >= 1
         tgt_fg = targets >= 1
-        ious, dices = [], []
-        for b in range(pred_fg.shape[0]):
-            p, t = pred_fg[b], tgt_fg[b]
-            inter = float((p & t).sum())
-            psum, gsum = float(p.sum()), float(t.sum())
-            if gsum == 0:  # normal frame: no foreground to score (matches evaluate.py)
-                continue
-            union = psum + gsum - inter
-            ious.append(inter / union if union else 0.0)
-            dices.append(2 * inter / (psum + gsum) if (psum + gsum) else 0.0)
-        # Accumulate for compute() (aggregate over the pass), keep per-batch values for TensorBoard.
-        self._ious.extend(ious)
-        self._dices.extend(dices)
-        self._correct_px += float((pred_fg == tgt_fg).sum())
-        self._total_px += float(pred_fg.numel())
-        pixel_acc = float((pred_fg == tgt_fg).float().mean())
+        object_frame = tgt_fg.flatten(1).any(dim=1)  # [B]
         stage = getattr(context, "stage", ExecutionStage.VAL)
         epoch = getattr(context, "epoch", 0)
 
-        mean = lambda xs: sum(xs) / len(xs) if xs else 0.0  # noqa: E731
-        values = {"fg_iou": mean(ious), "fg_dice": mean(dices), "pixel_acc": pixel_acc}
-        object_frame = tgt_fg.flatten(1).any(dim=1)  # [B]
+        values = self._update_foreground(pred_fg, tgt_fg, object_frame)
         values.update(self._update_false_alarms(pred_fg[~object_frame]))
         if self.class_metrics is not None:
             values.update(
@@ -291,6 +323,22 @@ class SegMetrics(Node):
                 f"{self.name}: target ids span {lowest} to {highest}, outside 0 to {k - 1} "
                 f"(num_classes={k})"
             )
+
+    def _update_foreground(
+        self, pred_fg: Tensor, tgt_fg: Tensor, object_frame: Tensor
+    ) -> dict[str, float]:
+        """Add the batch to ``fg_iou``, ``fg_dice`` and ``pixel_acc``; return its values."""
+        frame_px = pred_fg[0].numel()
+        accuracy = (pred_fg == tgt_fg).flatten(1).double().mean(dim=1)  # per frame
+        values = {"pixel_acc": float(self.pixel_acc_metric(accuracy, weight=float(frame_px)))}
+        if not bool(object_frame.any()):
+            return values
+        pred_obj = pred_fg[object_frame].long()  # class ids 0 / 1, as input_format="index" wants
+        tgt_obj = tgt_fg[object_frame].long()
+        iou = self.fg_iou_metric(pred_obj, tgt_obj)
+        dice = self.fg_dice_metric(pred_obj, tgt_obj)
+        values.update({"fg_iou": float(iou), "fg_dice": float(dice)})
+        return values
 
     def _update_false_alarms(self, clean_pred_fg: Tensor) -> dict[str, float]:
         """Add the batch's clean frames to the false-alarm rates; return the batch's rates."""
@@ -328,6 +376,9 @@ class SegMetrics(Node):
     def _pooled_objects(self) -> dict[str, TorchMetric]:
         """Every pooled torchmetrics object, keyed by metric name."""
         objects: dict[str, TorchMetric] = {
+            "fg_iou": self.fg_iou_metric,
+            "fg_dice": self.fg_dice_metric,
+            "pixel_acc": self.pixel_acc_metric,
             "false_alarm_frame_rate": self.false_alarm_frame_metric,
             "false_alarm_pixel_rate": self.false_alarm_pixel_metric,
         }
@@ -342,8 +393,9 @@ class SegMetrics(Node):
         The trainer logs each of them with ``on_epoch=True``, so Lightning computes one value
         over the epoch and then resets the object; ``evaluate_split`` computes them once after
         its pass. An object is listed once it has seen a batch in the current pass (the
-        false-alarm rates once a batch had clean frames, the class-wise metrics once a batch had
-        object frames), so a pass without such frames logs nothing for it.
+        false-alarm rates once a batch had clean frames; ``fg_iou``, ``fg_dice`` and the
+        class-wise metrics once a batch had object frames), so a pass without such frames logs
+        nothing for it.
         """
         return {
             name: metric
@@ -354,22 +406,17 @@ class SegMetrics(Node):
     def compute(self) -> dict[str, float]:
         """Every metric pooled over the pass (NaN where there is nothing to count).
 
-        Read this after a ``Predictor`` or ``evaluate_split`` pass. ``fg_iou`` and ``fg_dice``
-        average the per-frame scores of the object frames, ``pixel_acc`` pools the pixel counts,
-        and every pooled name computes its torchmetrics object. After ``GradientTrainer.validate``
-        or ``test`` take the values the trainer returns: Lightning resets the torchmetrics
-        objects once it has logged them, so the pooled names read NaN here afterwards.
+        Read this after a ``Predictor`` or ``evaluate_split`` pass: every name computes its
+        torchmetrics object, so the values equal what the trainer logs. After
+        ``GradientTrainer.validate`` or ``test`` take the values the trainer returns: Lightning
+        resets the torchmetrics objects once it has logged them, so every name reads NaN here
+        afterwards.
         """
         nan = float("nan")
-        mean = lambda xs: sum(xs) / len(xs) if xs else nan  # noqa: E731
-        result = {
-            "fg_iou": mean(self._ious),
-            "fg_dice": mean(self._dices),
-            "pixel_acc": self._correct_px / self._total_px if self._total_px else nan,
+        return {
+            name: float(metric.compute()) if metric.update_count > 0 else nan
+            for name, metric in self._pooled_objects().items()
         }
-        for name, metric in self._pooled_objects().items():
-            result[name] = float(metric.compute()) if metric.update_count > 0 else nan
-        return result
 
     def confusion_matrix(self, object_frames_only: bool = False) -> Tensor:
         """K x K pixel counts of the pass: rows are target classes, columns predicted classes.
