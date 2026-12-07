@@ -369,6 +369,35 @@ def test_batches_pool_to_the_values_of_one_batch(aggregation_level: str, expecte
         assert batch_mean != pytest.approx(POOLED[name])
 
 
+@BY_LEVEL
+def test_fg_dice_takes_update_so_a_batch_costs_the_same_late_in_a_pass(
+    monkeypatch, aggregation_level: str, expected: dict
+) -> None:
+    """``DiceScore`` keeps one list entry per batch, and ``Metric.forward`` copies the whole
+    accumulated state on every call: fed through ``forward``, batch n of a pass copies n entries.
+    """
+    node = SegMetrics(name="SegMetrics", num_classes=5, aggregation_level=aggregation_level)
+
+    def _refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("fg_dice_metric.forward copies the accumulated lists on every batch")
+
+    monkeypatch.setattr(node.fg_dice_metric, "forward", _refuse)
+    first = _by_name(node.forward(*_batch("A", "D"), context=_ctx(0)))
+    second = _by_name(node.forward(*_batch("D", "B"), context=_ctx(1)))
+
+    # The port still carries each batch's own value: A and D pooled by the level, then D alone
+    # (the clean frame B stays out).
+    assert first["fg_dice"] == pytest.approx(expected["fg_dice"])
+    assert second["fg_dice"] == pytest.approx(6 / 7)
+    # Pooled over the object frames A, D and D.
+    pooled = {
+        "samplewise": (5 / 6 + 2 * 6 / 7) / 3,
+        "global": 2 * (5 + 2 * 3) / (6 + 6 + 2 * (4 + 3)),
+    }[aggregation_level]
+    assert node.compute()["fg_dice"] == pytest.approx(pooled)
+    assert len(node.fg_dice_metric.numerator) == 2  # one entry per batch with object frames
+
+
 def test_reset_at_batch_zero_starts_a_new_pass() -> None:
     node = SegMetrics(name="SegMetrics", num_classes=5, class_names=NAMES)
     node.forward(*_batch("A", "B"), context=_ctx(0))

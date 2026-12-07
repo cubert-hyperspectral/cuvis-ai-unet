@@ -54,6 +54,7 @@ from torchmetrics.classification import (
     MulticlassConfusionMatrix,
     MulticlassJaccardIndex,
 )
+from torchmetrics.functional.segmentation import dice_score
 from torchmetrics.segmentation import DiceScore, MeanIoU
 
 _VAL_TEST = {ExecutionStage.VAL, ExecutionStage.TEST}
@@ -392,7 +393,20 @@ class SegMetrics(Node):
         pred_obj = pred_fg[object_frame].long()  # class ids 0 / 1, as input_format="index" wants
         tgt_obj = tgt_fg[object_frame].long()
         iou = self.fg_iou_metric(pred_obj, tgt_obj)
-        dice = self.fg_dice_metric(pred_obj, tgt_obj)
+        # DiceScore keeps one list entry per batch, and Metric.forward copies the whole state on
+        # every call. update() adds the batch without that copy; the batch value comes from the
+        # functional form with the metric's own settings, reduced as DiceScore.compute() does.
+        dice_metric = self.fg_dice_metric
+        dice_metric.update(pred_obj, tgt_obj)
+        dice = dice_score(
+            pred_obj,
+            tgt_obj,
+            num_classes=dice_metric.num_classes,
+            include_background=dice_metric.include_background,
+            average=dice_metric.average,
+            input_format=dice_metric.input_format,
+            aggregation_level=dice_metric.aggregation_level,
+        ).nanmean(dim=0)
         values.update({"fg_iou": float(iou), "fg_dice": float(dice)})
         return values
 
