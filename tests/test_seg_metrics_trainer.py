@@ -1,5 +1,6 @@
-"""SegMetrics through ``evaluate_split`` and ``GradientTrainer.test``: both report pooled values.
+"""SegMetrics through ``evaluate_split`` and ``GradientTrainer``: both report pooled values.
 
+``GradientTrainer.test`` covers the pooling, ``GradientTrainer.fit`` the val pass of every epoch.
 Integration tests (they build a ``CuvisPipeline`` and run a Lightning trainer), in their own module
 so that the ``unit`` mark of ``test_seg_metrics.py`` does not apply to them. The hand-counted
 frames and pooled values come from that module.
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
@@ -186,6 +188,107 @@ def test_uneven_batches_log_the_pooled_values(tmp_path, aggregation_level: str) 
     pipe, seg, batches = _metric_pipeline(aggregation_level, batch_names=UNEVEN_BATCHES)
     summary = evaluate_split(pipe, batches, stage=ExecutionStage.TEST, metric_nodes=[seg])
     assert _seg_values(summary.metrics, expected) == _approx(expected)
+
+
+def test_pass_that_starts_with_clean_batches_logs_the_pooled_values(tmp_path) -> None:
+    """[C, F], [B], [A, D], [D]: fg_iou is first logged at the third batch and still pools."""
+    order = (("C", "F"), ("B",), ("A", "D"), ("D",))
+    pipe, seg, batches = _metric_pipeline(batch_names=order)
+    logged = _trainer_test(pipe, seg, batches, tmp_path)
+
+    expected = {
+        **POOLED_UNEVEN["samplewise"],  # the object frames A, D and D again
+        "pixel_acc": 90 / 96,  # wrong pixels: B 2, A 2, each D 1
+        "false_alarm_frame_rate": 1 / 3,  # B of C, F and B
+        "false_alarm_pixel_rate": 2 / 48,
+    }
+    assert _seg_values(logged, expected) == _approx(expected)
+
+
+class _Shift(Node):
+    """Adds one trainable scalar to every channel: a fit has a parameter, the argmax stays."""
+
+    _category = NodeCategory.MODEL
+    _tags = frozenset({NodeTag.SEGMENTATION, NodeTag.TORCH})
+
+    INPUT_SPECS = {
+        "scores": PortSpec(dtype=torch.float32, shape=(-1, -1, -1, -1), description="Logits")
+    }
+    OUTPUT_SPECS = {
+        "logits": PortSpec(dtype=torch.float32, shape=(-1, -1, -1, -1), description="Logits")
+    }
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.bias = torch.nn.Parameter(torch.zeros(()))
+
+    def forward(self, scores: torch.Tensor, **_: object) -> dict[str, torch.Tensor]:
+        return {"logits": scores + self.bias}
+
+
+def test_fit_logs_the_pooled_values_in_every_val_epoch(tmp_path) -> None:
+    """A fit with the sanity check on: each val epoch logs the pooled values of its own pass.
+
+    The sanity check runs the first two val batches before epoch 0. State that leaked from it,
+    or from one epoch into the next, would change the logged values or the confusion matrix.
+    """
+    from cuvis_ai_core.pipeline.pipeline import CuvisPipeline
+    from cuvis_ai_core.training.trainers import GradientTrainer
+    from cuvis_ai_schemas.training import TrainingConfig
+    from cuvis_ai_schemas.training.optimizer import OptimizerConfig
+    from pytorch_lightning import Callback, LightningDataModule
+    from torch.utils.data import DataLoader
+
+    from cuvis_ai_unet.node.losses import CrossEntropyLoss
+
+    shift = _Shift(name="shift")
+    seg = SegMetrics(name="seg", num_classes=5, class_names=NAMES)
+    loss = CrossEntropyLoss(name="ce")
+    pipe = CuvisPipeline("seg_fit")
+    pipe.connect(
+        (shift.outputs.logits, seg.inputs.logits), (shift.outputs.logits, loss.inputs.logits)
+    )
+    pipe.unfreeze_nodes_by_name(["shift"])
+    batches = []
+    for names in PASS_BATCHES:
+        logits, targets = _batch(*names)
+        batches.append({"scores": logits, "targets": targets})
+
+    class _Batches(LightningDataModule):
+        def train_dataloader(self) -> DataLoader:
+            return DataLoader(batches, batch_size=None)
+
+        def val_dataloader(self) -> DataLoader:
+            return DataLoader(batches, batch_size=None)
+
+    val_epochs: list[dict[str, float]] = []
+
+    class _Record(Callback):
+        def on_validation_end(self, trainer, pl_module) -> None:
+            if not trainer.sanity_checking:
+                val_epochs.append({k: float(v) for k, v in trainer.callback_metrics.items()})
+
+    GradientTrainer(
+        pipeline=pipe,
+        datamodule=_Batches(),
+        loss_nodes=[loss],
+        metric_nodes=[seg],
+        callbacks=[_Record()],
+        training_config=TrainingConfig(
+            max_epochs=2,
+            accelerator="cpu",
+            devices=1,
+            default_root_dir=str(tmp_path),
+            enable_progress_bar=False,
+            num_sanity_val_steps=2,
+            optimizer=OptimizerConfig(name="adam", lr=1e-3),
+        ),
+    ).fit()
+
+    assert len(val_epochs) == 2
+    for logged in val_epochs:
+        assert _seg_values(logged, seg.POOLED_METRIC_NAMES) == _approx(POOLED)
+    assert seg.confusion_matrix().sum() == 80  # the five frames of the last val pass only
 
 
 def test_confusion_matrix_survives_the_trainer_reset(tmp_path) -> None:
