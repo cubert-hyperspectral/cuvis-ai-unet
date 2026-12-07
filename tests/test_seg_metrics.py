@@ -518,6 +518,96 @@ def test_logged_fg_iou_does_not_depend_on_the_batch_size(tmp_path, size: int) ->
     assert _seg_values(logged, FOREGROUND) == _approx({n: POOLED[n] for n in FOREGROUND})
 
 
+def test_confusion_matrix_survives_the_trainer_reset(tmp_path) -> None:
+    pipe, seg, batches = _metric_pipeline()
+    _trainer_test(pipe, seg, batches, tmp_path)
+
+    # Lightning reset the logged objects at the end of the test epoch...
+    assert math.isnan(seg.compute()["miou_objects"])
+    # ...but the confusion matrix still holds every frame of the pass.
+    direct = SegMetrics(name="SegMetrics", num_classes=5, class_names=NAMES)
+    direct.forward(*_batch("A", "B", "C", "D", "F"), context=_ctx())
+    for object_frames_only in (False, True):
+        assert torch.equal(
+            seg.confusion_matrix(object_frames_only=object_frames_only),
+            direct.confusion_matrix(object_frames_only=object_frames_only),
+        )
+    assert seg.confusion_matrix(object_frames_only=True).sum() == 32  # frames A and D
+
+
+def test_empty_batch_adds_nothing() -> None:
+    node = SegMetrics(name="SegMetrics", num_classes=5, class_names=NAMES)
+    node.forward(*_batch("A", "B"), context=_ctx(0))
+    before = node.compute()
+    logits, targets = _batch("A")
+    out = node.forward(logits[:0], targets[:0], context=_ctx(1))
+
+    assert out == {"metrics": []}
+    assert node.compute() == _approx(before)
+    assert node.confusion_matrix().sum() == 32
+    # As the first batch of a pass it still starts a new pass.
+    out = node.forward(logits[:0], targets[:0], context=_ctx(0))
+    assert out == {"metrics": []} and node.pooled_metrics() == {}
+
+
+def _ddp_worker(
+    rank: int, world_size: int, init_file: str, aggregation_level: str, out_dir: str
+) -> None:
+    """One process of a two-process gloo run: rank 0 scores A, B and D, rank 1 only C and F."""
+    import datetime
+    import json
+
+    import torch.distributed as dist
+
+    dist.init_process_group(
+        "gloo",
+        init_method=f"file:///{init_file}",
+        rank=rank,
+        world_size=world_size,
+        timeout=datetime.timedelta(seconds=60),  # a rank left out of a gather fails, not hangs
+    )
+    try:
+        seg = SegMetrics(
+            name="seg", num_classes=5, class_names=NAMES, aggregation_level=aggregation_level
+        )
+        seg.forward(*_batch(*(("A", "B", "D") if rank == 0 else ("C", "F"))), context=_ctx())
+        listed = sorted(seg.pooled_metrics())
+        values = seg.compute()
+    finally:
+        dist.destroy_process_group()
+    (Path(out_dir) / f"rank{rank}.json").write_text(
+        json.dumps({"listed": listed, "values": values})
+    )
+
+
+@BY_LEVEL
+def test_distributed_ranks_list_and_pool_the_same_metrics(
+    tmp_path, aggregation_level: str, expected: dict
+) -> None:
+    """A rank without object frames still lists fg_iou, fg_dice and the class-wise metrics.
+
+    Listing an object on one rank only would leave that rank alone in the gather of
+    ``compute()``. Both ranks list the same names and compute the values of all five frames.
+    """
+    import json
+
+    import torch.distributed as dist
+    import torch.multiprocessing as mp
+
+    if not dist.is_available():
+        pytest.skip("torch.distributed is not available")
+    init_file = (tmp_path / "init").as_posix()
+    mp.spawn(
+        _ddp_worker, args=(2, init_file, aggregation_level, str(tmp_path)), nprocs=2, join=True
+    )
+    results = [json.loads((tmp_path / f"rank{r}.json").read_text()) for r in (0, 1)]
+
+    names = sorted(FOREGROUND | FALSE_ALARMS | CLASS_WISE)
+    assert results[0]["listed"] == results[1]["listed"] == names
+    for result in results:
+        assert result["values"] == _approx(expected)
+
+
 @pytest.mark.integration
 def test_reload_keeps_the_hparams_and_runs_at_val_and_test_only(tmp_path) -> None:
     from cuvis_ai_core.pipeline.pipeline import CuvisPipeline

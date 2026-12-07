@@ -15,6 +15,12 @@ computes the same objects once at the end of its pass. The logged value is then 
 over the whole pass. Every other name is logged per batch: Lightning averages the batch values
 weighted by the batch size, ``evaluate_split`` takes their plain mean. Every metric of this node
 is pooled, so its logged values do not depend on the batch size and equal ``compute()``.
+
+In a distributed run the processes agree on which objects to log, and a process whose frames
+gave ``fg_dice`` no data feeds its ``DiceScore`` an update with zero frames. torchmetrics lacks
+this: it fills an empty list state with a 1-D tensor that cannot be gathered with the
+``[frames, classes]`` states of ``DiceScore`` (1.9.0 and master). Drop the zero-frame update
+once torchmetrics gathers an empty list state in its metric's shape.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ import math
 from typing import Any, cast
 
 import torch
+import torch.distributed as dist
 from cuvis_ai_core.node.node import Node
 from cuvis_ai_schemas.enums import ExecutionStage, NodeCategory, NodeTag
 from cuvis_ai_schemas.execution import Context, Metric
@@ -84,8 +91,10 @@ class _ClassMetrics(nn.Module):
             BinaryJaccardIndex(zero_division=float("nan"), validate_args=False)
             for _ in range(1, num_classes)
         )
-        # Its confmat state is also the object-frame confusion matrix.
         self.miou = _ObjectClassMeanIoU(num_classes)
+        # The pixel counts behind confusion_matrix(). The trainer never logs them, so Lightning
+        # does not reset them at the end of an epoch the way it resets self.miou.
+        self.object_confmat = MulticlassConfusionMatrix(num_classes, validate_args=False)
         self.clean_confmat = MulticlassConfusionMatrix(num_classes, validate_args=False)
 
     @property
@@ -278,11 +287,14 @@ class SegMetrics(Node):
         Returns the batch's own values on the ``metrics`` port (which names a batch reports is
         in the class docstring) and updates the state that ``compute()``, ``pooled_metrics()``
         and ``confusion_matrix()`` read. The state resets at ``batch_idx == 0``, so every val or
-        test pass starts fresh.
+        test pass starts fresh. A batch without pixels (no frames, or frames of size 0) adds
+        nothing and reports no values.
         """
         batch_idx = getattr(context, "batch_idx", 0)
         if batch_idx == 0:
             self.reset()
+        if targets.numel() == 0:
+            return {"metrics": []}
         if self.num_classes is not None:
             self._check_class_ids(self.num_classes, logits, targets)
         pred_cls = logits.argmax(dim=-1)  # [B, H, W]
@@ -358,6 +370,7 @@ class SegMetrics(Node):
         if not bool(object_frame.any()):
             return {}
         pred_obj, tgt_obj = pred_cls[object_frame], targets[object_frame]
+        cm.object_confmat.update(pred_obj, tgt_obj)
         values = {
             name: float(metric(pred_obj == c, tgt_obj == c))
             for c, (name, metric) in enumerate(zip(self._iou_names, cm.class_iou, strict=True), 1)
@@ -379,6 +392,31 @@ class SegMetrics(Node):
             objects["miou_objects"] = self.class_metrics.miou
         return objects
 
+    def _with_data(self) -> dict[str, TorchMetric]:
+        """The pooled objects that hold data of the current pass, on any process.
+
+        In a distributed run every process must log and compute the same objects: a
+        torchmetrics ``compute()`` gathers its state from every process and waits for all of
+        them. So the processes agree on the list with one ``all_reduce``; a process whose frames
+        gave an object no data still lists it and adds an empty state to the gather. Every
+        process calls this at the same point of its pass, as the trainer does once per batch.
+        """
+        objects = self._pooled_objects()
+        seen = [metric.update_count > 0 for metric in objects.values()]
+        if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
+            device = self.pixel_acc_metric.device
+            flags = torch.tensor(seen, dtype=torch.int32, device=device)
+            dist.all_reduce(flags, op=dist.ReduceOp.MAX)
+            seen = [bool(flag) for flag in flags.tolist()]
+            dice = self.fg_dice_metric
+            if seen[list(objects).index("fg_dice")] and dice.update_count == 0:
+                # torchmetrics (1.9.0 and master) gathers an empty list state as a 1-D tensor,
+                # but DiceScore's states are [frames, classes], so the gather fails. An update
+                # with zero frames gives this process an empty state of the right shape.
+                empty = torch.zeros(0, 1, 1, dtype=torch.long, device=device)
+                dice.update(empty, empty)
+        return {name: obj for (name, obj), ok in zip(objects.items(), seen, strict=True) if ok}
+
     def pooled_metrics(self) -> dict[str, TorchMetric]:
         """Live torchmetrics objects of the pooled metrics, keyed by name.
 
@@ -387,13 +425,10 @@ class SegMetrics(Node):
         its pass. An object is listed once it has seen a batch in the current pass (the
         false-alarm rates once a batch had clean frames; ``fg_iou``, ``fg_dice`` and the
         class-wise metrics once a batch had object frames), so a pass without such frames logs
-        nothing for it.
+        nothing for it. In a distributed run an object is listed on every process once any
+        process gave it data.
         """
-        return {
-            name: metric
-            for name, metric in self._pooled_objects().items()
-            if metric.update_count > 0
-        }
+        return self._with_data()
 
     def compute(self) -> dict[str, float]:
         """Every metric pooled over the pass (NaN where there is nothing to count).
@@ -402,12 +437,13 @@ class SegMetrics(Node):
         torchmetrics object, so the values equal what the trainer logs. After
         ``GradientTrainer.validate`` or ``test`` take the values the trainer returns: Lightning
         resets the torchmetrics objects once it has logged them, so every name reads NaN here
-        afterwards.
+        afterwards. In a distributed run every process must call it.
         """
+        with_data = self._with_data()
         nan = float("nan")
         return {
-            name: float(metric.compute()) if metric.update_count > 0 else nan
-            for name, metric in self._pooled_objects().items()
+            name: float(with_data[name].compute()) if name in with_data else nan
+            for name in self._pooled_objects()
         }
 
     def confusion_matrix(self, object_frames_only: bool = False) -> Tensor:
@@ -415,13 +451,16 @@ class SegMetrics(Node):
 
         Counts every frame by default; ``object_frames_only=True`` keeps the object frames, the
         counts behind ``iou_<name>`` and ``miou_objects``. Returns an int64 CPU tensor, all zeros
-        before the first batch. Needs ``num_classes``.
+        before the first batch. The counts survive ``GradientTrainer.validate`` and ``test``
+        (the trainer does not log them, so Lightning does not reset them) and reset with the
+        next pass. A distributed run counts the frames of this process only. Needs
+        ``num_classes``.
         """
         cm = self.class_metrics
         if cm is None:
             raise RuntimeError(f"{self.name}: confusion_matrix() needs num_classes")
-        parts = [cm.miou] if object_frames_only else [cm.miou, cm.clean_confmat]
-        counts = torch.zeros_like(cm.miou.confmat, device="cpu")
+        parts = [cm.object_confmat] if object_frames_only else [cm.object_confmat, cm.clean_confmat]
+        counts = torch.zeros_like(cm.object_confmat.confmat, device="cpu")
         for part in parts:
             if part.update_count > 0:
                 counts += part.confmat.cpu()
