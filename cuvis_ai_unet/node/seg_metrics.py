@@ -20,13 +20,15 @@ own values, so a node wired to the port, such as the ``TensorBoardMonitorNode`` 
 ``examples/lentils/_engine.py`` adds with ``with_metrics=True``, writes per-batch values.
 
 The node runs in one process only: ``forward`` raises ``RuntimeError`` when an initialised
-``torch.distributed`` process group has more than one process. cuvis-ai-core's
-``GradientTrainer`` and ``evaluate_split`` decide on each process which pooled objects to log and
-compute, and a ``compute()`` that only some processes call waits in its gather for the others.
-The error can go once cuvis-ai-core decides across processes which metric objects to compute.
-One more step is needed then: torchmetrics 1.9.0 gathers an empty list state as a 1-D
-tensor, which does not fit the ``[frames, classes]`` states of ``DiceScore``, so a process whose
-frames gave ``fg_dice`` no data has to give it an update with zero frames.
+``torch.distributed`` process group has more than one process. Two places decide on each process
+which pooled objects are logged and computed: ``pooled_metrics()`` of this node lists an object
+only once it holds data on that process, and ``GradientTrainer`` logs that list as given;
+``evaluate_split`` in cuvis-ai-core skips an object without updates. A ``compute()`` that only
+some processes call waits in its gather for the others. The error can go once both decide across
+processes: every process has to list the same objects here, and cuvis-ai-core has to compute the
+same objects on every process. One more step is needed then: torchmetrics 1.9.0 gathers an empty
+list state as a 1-D tensor, which does not fit the ``[frames, classes]`` states of ``DiceScore``,
+so a process whose frames gave ``fg_dice`` no data has to give it an update with zero frames.
 """
 
 from __future__ import annotations
@@ -358,12 +360,11 @@ class SegMetrics(Node):
         if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
             raise RuntimeError(
                 f"{self.name}: SegMetrics runs in one process only, but this run has "
-                f"{dist.get_world_size()} processes (torch.distributed). cuvis-ai-core's "
-                "GradientTrainer and evaluate_split decide on each process which pooled metrics "
-                "to log and compute, so the processes could wait for each other forever. Fit, "
-                "validate and test with devices=1, or take SegMetrics out of the graph for a fit "
-                "on several devices and evaluate on one device afterwards, until cuvis-ai-core "
-                "decides across processes which metric objects to compute."
+                f"{dist.get_world_size()} processes (torch.distributed). Which pooled metrics "
+                "are logged and computed is decided on each process, by pooled_metrics() of this "
+                "node and by cuvis-ai-core's evaluate_split, so the processes could wait for each "
+                "other forever. Fit, validate and test with devices=1, or take SegMetrics out of "
+                "the graph for a fit on several devices and evaluate on one device afterwards."
             )
 
     def _check_class_ids(self, k: int, logits: Tensor, targets: Tensor) -> None:
