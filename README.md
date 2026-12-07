@@ -46,6 +46,9 @@ capabilities:
   - class_name: cuvis_ai_unet.node.dynunet.DynUNet
   - class_name: cuvis_ai_unet.node.losses.DiceLoss
   - class_name: cuvis_ai_unet.node.losses.CrossEntropyLoss
+  - class_name: cuvis_ai_unet.node.losses.OHEMCrossEntropyLoss
+  - class_name: cuvis_ai_unet.node.seg_metrics.SegMetrics
+  - class_name: cuvis_ai_unet.node.scoring.SegmentationAnomalyScore
 ```
 
 Git-tag form (frozen, reproducible install):
@@ -59,6 +62,9 @@ capabilities:
   - class_name: cuvis_ai_unet.node.dynunet.DynUNet
   - class_name: cuvis_ai_unet.node.losses.DiceLoss
   - class_name: cuvis_ai_unet.node.losses.CrossEntropyLoss
+  - class_name: cuvis_ai_unet.node.losses.OHEMCrossEntropyLoss
+  - class_name: cuvis_ai_unet.node.seg_metrics.SegMetrics
+  - class_name: cuvis_ai_unet.node.scoring.SegmentationAnomalyScore
 ```
 
 The repo root ships the local-path manifest as [plugins.yaml](plugins.yaml).
@@ -108,7 +114,7 @@ rely on:
 | requirement | why | status |
 |---|---|---|
 | `cuvis-ai-augment` (not on PyPI) | `AugmentationCompose` + the crop transform in training | install from git; the examples ship a git-tag manifest |
-| cuvis-ai 0.21.0 or later | `Standardize` fits the champion's z-score statistics on train frames (`--normalizer zscore`, the notebooks) | the `notebooks` extra floors it or run from a checkout of that branch |
+| cuvis-ai 0.21.0 or later | `Standardize` fits the champion's z-score statistics on train frames (`--normalizer zscore`, the notebooks) | the `notebooks` extra floors it |
 | Cuvis C++ SDK + `cuvis-ai-dataloader[cu3s]` | reading the `.cu3s` recordings (the examples and notebooks read them directly) | `uv sync --extra notebooks` + a machine-matched `cuvis` pin (documented in the notebooks) |
 
 ## Known limitations
