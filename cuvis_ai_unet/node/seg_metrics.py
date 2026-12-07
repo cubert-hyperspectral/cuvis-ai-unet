@@ -359,9 +359,10 @@ class SegMetrics(Node):
                 f"{self.name}: SegMetrics runs in one process only, but this run has "
                 f"{dist.get_world_size()} processes (torch.distributed). cuvis-ai-core's "
                 "GradientTrainer and evaluate_split decide on each process which pooled metrics "
-                "to log and compute, so the processes could wait for each other forever. Validate "
-                "and test with devices=1 until cuvis-ai-core decides across processes which "
-                "metric objects to compute."
+                "to log and compute, so the processes could wait for each other forever. Fit, "
+                "validate and test with devices=1, or take SegMetrics out of the graph for a fit "
+                "on several devices and evaluate on one device afterwards, until cuvis-ai-core "
+                "decides across processes which metric objects to compute."
             )
 
     def _check_class_ids(self, k: int, logits: Tensor, targets: Tensor) -> None:
