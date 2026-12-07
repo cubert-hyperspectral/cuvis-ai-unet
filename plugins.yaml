@@ -115,7 +115,7 @@ capabilities:
       shape: []
       optional: false
       description: list[Metric]
-  doc_summary: Foreground IoU / Dice / pixel-accuracy over per-pixel class logits.
+  doc_summary: Foreground, class-wise and false-alarm segmentation metrics over per-pixel class logits.
 - class_name: cuvis_ai_unet.node.scoring.SegmentationAnomalyScore
   category: transform
   tags: [evaluation, segmentation, torch]

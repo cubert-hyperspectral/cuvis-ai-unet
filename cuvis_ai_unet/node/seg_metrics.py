@@ -125,7 +125,7 @@ class _ClassMetrics(nn.Module):
 
 
 class SegMetrics(Node):
-    """Foreground IoU / Dice / pixel-accuracy over per-pixel class logits.
+    """Foreground, class-wise and false-alarm segmentation metrics over per-pixel class logits.
 
     A frame is an object frame when its target holds a pixel ``>= 1`` and a clean frame
     otherwise. Foreground means class ``>= 1`` (``argmax >= 1`` for the prediction).
