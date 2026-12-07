@@ -187,9 +187,10 @@ class SegMetrics(Node):
     ``iou_<name>`` and ``miou_objects`` only where its object frames give them a value, so no
     batch reports NaN.
 
-    With ``torch.use_deterministic_algorithms(True)`` torchmetrics counts the class-wise pixels
-    with a comparison table of pixels times K * K entries instead of ``torch.bincount``, which
-    takes gigabytes on megapixel frames; evaluate with deterministic mode off.
+    With ``torch.use_deterministic_algorithms(True)``, and on Apple MPS in any mode, torchmetrics
+    counts the class-wise pixels with a comparison table of pixels times K * K entries instead of
+    ``torch.bincount``, which takes gigabytes on megapixel frames; evaluate with deterministic
+    mode off. On MPS there is no switch for it: the table grows with the pixels of a batch.
 
     Not exportable: the node runs at VAL/TEST only and returns Python ``Metric`` objects. It runs
     in one process only: in a run with more than one process ``forward`` raises ``RuntimeError``
