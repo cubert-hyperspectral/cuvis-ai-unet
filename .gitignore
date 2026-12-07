@@ -27,7 +27,7 @@ lightning_logs/
 *.ckpt
 *.log
 
-# Generated split files (machine-specific paths; regenerate with gen_splits.py)
+# Generated split files (machine-specific paths)
 examples/**/*.csv
 
 # Notebooks

@@ -22,11 +22,11 @@ in a later minor release once that lands.
 
 ## Installation
 
-The package depends only on `cuvis-ai-core`, `cuvis-ai-schemas`, and `torch`.
+The package depends on `cuvis-ai-core`, `cuvis-ai-schemas`, `torch`, `torchvision` and `torchmetrics`.
 
 ```bash
 # from a released tag
-pip install "cuvis-ai-unet @ git+https://github.com/cubert-hyperspectral/cuvis-ai-unet.git@v0.1.0"
+pip install "cuvis-ai-unet @ git+https://github.com/cubert-hyperspectral/cuvis-ai-unet.git@v0.6.0"
 
 # or editable, for development
 git clone https://github.com/cubert-hyperspectral/cuvis-ai-unet.git
@@ -54,7 +54,7 @@ Git-tag form (frozen, reproducible install):
 name: unet
 package_name: cuvis-ai-unet
 repo: "https://github.com/cubert-hyperspectral/cuvis-ai-unet.git"
-tag: "v0.1.0"
+tag: "v0.6.0"
 capabilities:
   - class_name: cuvis_ai_unet.node.dynunet.DynUNet
   - class_name: cuvis_ai_unet.node.losses.DiceLoss
