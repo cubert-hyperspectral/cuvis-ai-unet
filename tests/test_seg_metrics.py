@@ -408,6 +408,9 @@ def test_without_num_classes_keeps_the_old_names_and_adds_false_alarms() -> None
         ({"num_classes": 3.0}, "num_classes must be an int >= 2"),
         ({"class_names": ["bg", "a"]}, "class_names needs num_classes"),
         ({"num_classes": 3, "class_names": "abc"}, "class_names must be a list of names"),
+        # A set or a dict has no class id order: the names would attach to the ids by hash.
+        ({"num_classes": 3, "class_names": {"bg", "a", "b"}}, "in class id order, got a set"),
+        ({"num_classes": 3, "class_names": {"bg": 0, "a": 1, "b": 2}}, "order, got a dict"),
         ({"num_classes": 3, "class_names": ["bg", "a"]}, "one name per class id"),
         ({"num_classes": 3, "class_names": ["bg", "a", "a"]}, "distinct, non-empty"),
         ({"num_classes": 3, "class_names": ["bg", "a", ""]}, "distinct, non-empty"),

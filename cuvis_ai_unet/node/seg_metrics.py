@@ -32,6 +32,7 @@ frames gave ``fg_dice`` no data has to give it an update with zero frames.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Any, cast
 
 import torch
@@ -134,7 +135,8 @@ class SegMetrics(Node):
         ``ValueError``.
     class_names
         One name per class id, background first (K names), used in the metric names
-        ``iou_<name>``. Needs ``num_classes``; without names the classes are ``class_<k>``.
+        ``iou_<name>``. A list or a tuple: a set or a dict has no order and raises. Needs
+        ``num_classes``; without names the classes are ``class_<k>``.
     aggregation_level
         How ``fg_iou`` and ``fg_dice`` pool the object frames of a pass; the argument and values
         of ``torchmetrics.segmentation.DiceScore``. ``"samplewise"`` (default): IoU and Dice of
@@ -241,6 +243,12 @@ class SegMetrics(Node):
             if isinstance(class_names, str):
                 raise ValueError(
                     f"class_names must be a list of names, got the string {class_names!r}"
+                )
+            if not isinstance(class_names, Sequence):
+                # A set or a dict has no order to map the names to the class ids by.
+                raise ValueError(
+                    "class_names must be a list of names in class id order, got a "
+                    f"{type(class_names).__name__}"
                 )
             class_names = list(class_names)
             if num_classes is None:
