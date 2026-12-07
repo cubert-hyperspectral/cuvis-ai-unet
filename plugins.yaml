@@ -152,6 +152,6 @@ capabilities:
 # --- Git-tag source (use INSTEAD of `path:` for a frozen install) -----------
 # name: unet
 # repo: "https://github.com/cubert-hyperspectral/cuvis-ai-unet.git"
-# tag:  "v0.1.0"
+# tag:  "v0.6.0"
 # package_name: "cuvis-ai-unet"
 # capabilities: as above (regenerate with `python -m scripts.emit_metadata`)
