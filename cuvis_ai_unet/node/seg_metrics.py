@@ -41,10 +41,11 @@ from cuvis_ai_schemas.enums import ExecutionStage, NodeCategory, NodeTag
 from cuvis_ai_schemas.execution import Context, Metric
 from cuvis_ai_schemas.pipeline import PortSpec
 from torch import Tensor, nn
-from torchmetrics import MeanMetric
 from torchmetrics import Metric as TorchMetric
 from torchmetrics.classification import (
+    BinaryAccuracy,
     BinaryJaccardIndex,
+    BinaryStatScores,
     MulticlassConfusionMatrix,
     MulticlassJaccardIndex,
 )
@@ -57,11 +58,20 @@ _FALSE_ALARM_NAMES = ("false_alarm_frame_rate", "false_alarm_pixel_rate")
 _AGGREGATION_LEVELS = ("samplewise", "global")
 
 
-def _weighted_mean() -> MeanMetric:
-    """A float64 ``MeanMetric`` that raises on NaN: pixel counts stay exact past 2**24."""
-    metric = MeanMetric(nan_strategy="error")
-    metric.set_dtype(torch.float64)
-    return metric
+class _FalsePositiveRate(BinaryStatScores):
+    """FP / (FP + TN): the share of background samples predicted as foreground.
+
+    torchmetrics has the counts (``BinaryStatScores``) but no class for this ratio. The counts
+    are int64, so they stay exact past 2**24, and no state is float64, which Apple MPS lacks.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(validate_args=False)
+
+    def compute(self) -> Tensor:
+        """FP / (FP + TN) over the pass, in float32."""
+        _, fp, tn, _, _ = super().compute()
+        return fp / (fp + tn)
 
 
 class _ObjectClassMeanIoU(MulticlassJaccardIndex):
@@ -146,15 +156,15 @@ class SegMetrics(Node):
         the score would move with the number of clean frames. Clean frames count in the
         false-alarm rates instead.
     ``pixel_acc``
-        Foreground-binary pixel accuracy over every frame: a ``MeanMetric`` of each frame's
-        accuracy, weighted by its pixel count. With very little foreground it reads close
-        to 1 for almost any model: a sanity floor, so rank models by IoU.
+        Foreground-binary pixel accuracy over every pixel of the pass, a ``BinaryAccuracy``.
+        With very little foreground it reads close to 1 for almost any model: a sanity floor,
+        so rank models by IoU.
     ``false_alarm_frame_rate``
-        Fraction of the clean frames with at least one pixel predicted as foreground: a
-        ``MeanMetric`` over the clean frames of the pass.
+        Fraction of the clean frames with at least one pixel predicted as foreground: the
+        false-positive rate over the clean frames of the pass, one sample per frame.
     ``false_alarm_pixel_rate``
-        Fraction of the clean-frame pixels predicted as foreground: a ``MeanMetric`` of each
-        clean frame's fraction, weighted by its pixel count.
+        Fraction of the clean-frame pixels predicted as foreground: the false-positive rate
+        over their pixels.
     ``iou_<name>`` (``num_classes`` set)
         IoU of object class k (1 to K-1) on the object frames, the frame rule of ``fg_iou``: a
         ``BinaryJaccardIndex`` of ``argmax == k`` against ``target == k`` sums the intersections
@@ -273,9 +283,11 @@ class SegMetrics(Node):
             )
         else:  # MeanIoU has no global mode: the pixel-pooled IoU of iou_<name>
             self.fg_iou_metric = BinaryJaccardIndex(validate_args=False)
-        self.pixel_acc_metric = _weighted_mean()
-        self.false_alarm_frame_metric = _weighted_mean()
-        self.false_alarm_pixel_metric = _weighted_mean()
+        # pixel_acc and the false-alarm rates count pixels and frames in int64 and divide in
+        # float32: exact counts past 2**24, and no float64, which Apple MPS lacks.
+        self.pixel_acc_metric = BinaryAccuracy(validate_args=False)
+        self.false_alarm_frame_metric = _FalsePositiveRate()
+        self.false_alarm_pixel_metric = _FalsePositiveRate()
         self.class_metrics = _ClassMetrics(num_classes) if num_classes is not None else None
         self._iou_names: list[str] = []
         if num_classes is not None:
@@ -361,9 +373,7 @@ class SegMetrics(Node):
         self, pred_fg: Tensor, tgt_fg: Tensor, object_frame: Tensor
     ) -> dict[str, float]:
         """Add the batch to ``fg_iou``, ``fg_dice`` and ``pixel_acc``; return its values."""
-        frame_px = pred_fg[0].numel()
-        accuracy = (pred_fg == tgt_fg).flatten(1).sum(dim=1).double() / frame_px  # per frame
-        values = {"pixel_acc": float(self.pixel_acc_metric(accuracy, weight=float(frame_px)))}
+        values = {"pixel_acc": float(self.pixel_acc_metric(pred_fg, tgt_fg))}
         if not bool(object_frame.any()):
             return values
         pred_obj = pred_fg[object_frame].long()  # class ids 0 / 1, as input_format="index" wants
@@ -374,13 +384,16 @@ class SegMetrics(Node):
         return values
 
     def _update_false_alarms(self, clean_pred_fg: Tensor) -> dict[str, float]:
-        """Add the batch's clean frames to the false-alarm rates; return the batch's rates."""
+        """Add the batch's clean frames to the false-alarm rates; return the batch's rates.
+
+        A clean frame's targets are all background, so every pixel predicted as foreground is a
+        false positive, and so is every frame with such a pixel.
+        """
         if clean_pred_fg.shape[0] == 0:
             return {}
-        alarm_px = clean_pred_fg.flatten(1).sum(dim=1).double()  # foreground pixels per frame
-        frame_px = clean_pred_fg[0].numel()
-        frame_rate = self.false_alarm_frame_metric((alarm_px > 0).double())
-        pixel_rate = self.false_alarm_pixel_metric(alarm_px / frame_px, weight=float(frame_px))
+        alarm_frame = clean_pred_fg.flatten(1).any(dim=1)
+        frame_rate = self.false_alarm_frame_metric(alarm_frame, torch.zeros_like(alarm_frame))
+        pixel_rate = self.false_alarm_pixel_metric(clean_pred_fg, torch.zeros_like(clean_pred_fg))
         return {
             "false_alarm_frame_rate": float(frame_rate),
             "false_alarm_pixel_rate": float(pixel_rate),

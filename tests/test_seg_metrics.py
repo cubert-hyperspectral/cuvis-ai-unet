@@ -172,6 +172,26 @@ def test_port_contract_with_classes() -> None:
     assert SegMetrics(name="SegMetrics", aggregation_level="global").state_dict() == {}
 
 
+@pytest.mark.parametrize("aggregation_level", ["samplewise", "global"])
+def test_no_metric_state_is_float64(aggregation_level: str) -> None:
+    """Apple MPS has no float64: a float64 state would fail when the pipeline moves there."""
+    from torchmetrics import Metric as TorchMetric
+
+    node = SegMetrics(
+        name="SegMetrics", num_classes=5, class_names=NAMES, aggregation_level=aggregation_level
+    )
+    node.forward(*_batch("A", "B"), context=_ctx())
+    states = [
+        (f"{type(metric).__name__}.{name}", tensor.dtype)
+        for metric in node.modules()
+        if isinstance(metric, TorchMetric)
+        for name, value in metric.metric_state.items()
+        for tensor in (value if isinstance(value, list) else [value])
+    ]
+    assert states
+    assert [state for state, dtype in states if dtype == torch.float64] == []
+
+
 def test_perfect_prediction_scores_one() -> None:
     node = SegMetrics(name="SegMetrics")
     targets = _mask_with_block(slice(2, 4), slice(2, 4))
