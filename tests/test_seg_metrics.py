@@ -550,59 +550,20 @@ def test_empty_batch_adds_nothing() -> None:
     assert out == {"metrics": []} and node.pooled_metrics() == {}
 
 
-def _ddp_worker(
-    rank: int, world_size: int, init_file: str, aggregation_level: str, out_dir: str
-) -> None:
-    """One process of a two-process gloo run: rank 0 scores A, B and D, rank 1 only C and F."""
-    import datetime
-    import json
-
+def test_more_than_one_process_raises(monkeypatch) -> None:
+    """In a run with more than one process the node stops before it counts anything."""
     import torch.distributed as dist
 
-    dist.init_process_group(
-        "gloo",
-        init_method=f"file:///{init_file}",
-        rank=rank,
-        world_size=world_size,
-        timeout=datetime.timedelta(seconds=60),  # a rank left out of a gather fails, not hangs
+    node = SegMetrics(name="SegMetrics", num_classes=5, class_names=NAMES)
+    monkeypatch.setattr(dist, "is_available", lambda: True)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_world_size", lambda group=None: 2)
+    with pytest.raises(RuntimeError, match="one process only, but this run has 2 processes"):
+        node.forward(*_batch("A", "B"), context=_ctx())
+    assert node.pooled_metrics() == {}
+
+    # A process group of one process, as with a DDP strategy on one device, is fine.
+    monkeypatch.setattr(dist, "get_world_size", lambda group=None: 1)
+    assert _by_name(node.forward(*_batch("A", "B"), context=_ctx()))["fg_iou"] == pytest.approx(
+        5 / 7
     )
-    try:
-        seg = SegMetrics(
-            name="seg", num_classes=5, class_names=NAMES, aggregation_level=aggregation_level
-        )
-        seg.forward(*_batch(*(("A", "B", "D") if rank == 0 else ("C", "F"))), context=_ctx())
-        listed = sorted(seg.pooled_metrics())
-        values = seg.compute()
-    finally:
-        dist.destroy_process_group()
-    (Path(out_dir) / f"rank{rank}.json").write_text(
-        json.dumps({"listed": listed, "values": values})
-    )
-
-
-@BY_LEVEL
-def test_distributed_ranks_list_and_pool_the_same_metrics(
-    tmp_path, aggregation_level: str, expected: dict
-) -> None:
-    """A rank without object frames still lists fg_iou, fg_dice and the class-wise metrics.
-
-    Listing an object on one rank only would leave that rank alone in the gather of
-    ``compute()``. Both ranks list the same names and compute the values of all five frames.
-    """
-    import json
-
-    import torch.distributed as dist
-    import torch.multiprocessing as mp
-
-    if not dist.is_available():
-        pytest.skip("torch.distributed is not available")
-    init_file = (tmp_path / "init").as_posix()
-    mp.spawn(
-        _ddp_worker, args=(2, init_file, aggregation_level, str(tmp_path)), nprocs=2, join=True
-    )
-    results = [json.loads((tmp_path / f"rank{r}.json").read_text()) for r in (0, 1)]
-
-    names = sorted(FOREGROUND | FALSE_ALARMS | CLASS_WISE)
-    assert results[0]["listed"] == results[1]["listed"] == names
-    for result in results:
-        assert result["values"] == _approx(expected)
