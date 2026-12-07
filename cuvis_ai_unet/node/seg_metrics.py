@@ -14,8 +14,9 @@ computes the same objects once at the end of its pass. The logged value is then 
 over the whole pass. Every other name is logged per batch: Lightning averages the batch values
 weighted by the batch size, ``evaluate_split`` takes their plain mean. Every metric of this node
 is pooled, so its logged values do not depend on the batch size. They equal ``compute()`` read
-after a ``Predictor`` or ``evaluate_split`` pass; after a ``GradientTrainer`` run ``compute()``
-reads NaN (see its docstring).
+after a ``Predictor`` or ``evaluate_split`` pass. After ``GradientTrainer.validate`` or ``test``
+``compute()`` reads NaN, and after a fit it holds the post-fit evaluation of the last split (see
+its docstring).
 
 Only the trainer's logger gets these pooled values. The ``metrics`` port carries each batch's
 own values, so a node wired to the port, such as the ``TensorBoardMonitorNode`` that
@@ -479,9 +480,12 @@ class SegMetrics(Node):
 
         Read this after a ``Predictor`` or ``evaluate_split`` pass: every name computes its
         torchmetrics object, so the values equal what the trainer logs. After
-        ``GradientTrainer.fit``, ``validate`` or ``test`` take the values the trainer logs or
-        returns: Lightning resets the torchmetrics objects once it has logged them, so every
-        name reads NaN here afterwards.
+        ``GradientTrainer.validate`` or ``test`` take the values the trainer logs or returns:
+        Lightning resets the torchmetrics objects once it has logged them, so every name reads
+        NaN here afterwards. ``GradientTrainer.fit`` ends with cuvis-ai-core's post-fit
+        evaluation, an ``evaluate_split`` pass over the val and then the test split of the data
+        module. After a fit the values are those of the last split evaluated there (the test
+        split when there is one), and NaN when the data module has neither.
         """
         nan = float("nan")
         return {

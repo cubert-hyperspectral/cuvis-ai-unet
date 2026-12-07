@@ -1,9 +1,10 @@
 """SegMetrics through ``evaluate_split`` and ``GradientTrainer``: both report pooled values.
 
-``GradientTrainer.test`` covers the pooling, ``GradientTrainer.fit`` the val pass of every epoch.
-Integration tests (they build a ``CuvisPipeline`` and run a Lightning trainer), in their own module
-so that the ``unit`` mark of ``test_seg_metrics.py`` does not apply to them. The hand-counted
-frames and pooled values come from that module.
+``GradientTrainer.test`` covers the pooling, ``GradientTrainer.fit`` the val pass of every epoch
+and what the node holds once the fit is done. Integration tests (they build a ``CuvisPipeline``
+and run a Lightning trainer), in their own module so that the ``unit`` mark of
+``test_seg_metrics.py`` does not apply to them. The hand-counted frames and pooled values come
+from that module.
 """
 
 from __future__ import annotations
@@ -226,11 +227,15 @@ class _Shift(Node):
         return {"logits": scores + self.bias}
 
 
-def test_fit_logs_the_pooled_values_in_every_val_epoch(tmp_path) -> None:
-    """A fit with the sanity check on: each val epoch logs the pooled values of its own pass.
+def _fit_two_epochs(
+    tmp_path: Path, test_batch_names: tuple[tuple[str, ...], ...] | None = None
+) -> tuple[SegMetrics, list[dict[str, float]]]:
+    """Fit ``_Shift`` for two epochs with the sanity check on; return the node and what each
+    val epoch logged.
 
-    The sanity check runs the first two val batches before epoch 0. State that leaked from it,
-    or from one epoch into the next, would change the logged values or the confusion matrix.
+    Train and val read ``PASS_BATCHES``. With ``test_batch_names`` the data module also has the
+    ``val_ds`` and ``test_ds`` that cuvis-ai-core's post-fit step reads to find a split, so that
+    step evaluates val and then test once the fit is done.
     """
     from cuvis_ai_core.pipeline.pipeline import CuvisPipeline
     from cuvis_ai_core.training.trainers import GradientTrainer
@@ -241,6 +246,13 @@ def test_fit_logs_the_pooled_values_in_every_val_epoch(tmp_path) -> None:
 
     from cuvis_ai_unet.node.losses import CrossEntropyLoss
 
+    def _batches(batch_names: tuple[tuple[str, ...], ...]) -> list[dict[str, torch.Tensor]]:
+        out = []
+        for names in batch_names:
+            logits, targets = _batch(*names)
+            out.append({"scores": logits, "targets": targets})
+        return out
+
     shift = _Shift(name="shift")
     seg = SegMetrics(name="seg", num_classes=5, class_names=NAMES)
     loss = CrossEntropyLoss(name="ce")
@@ -249,10 +261,8 @@ def test_fit_logs_the_pooled_values_in_every_val_epoch(tmp_path) -> None:
         (shift.outputs.logits, seg.inputs.logits), (shift.outputs.logits, loss.inputs.logits)
     )
     pipe.unfreeze_nodes_by_name(["shift"])
-    batches = []
-    for names in PASS_BATCHES:
-        logits, targets = _batch(*names)
-        batches.append({"scores": logits, "targets": targets})
+    batches = _batches(PASS_BATCHES)
+    test_batches = _batches(test_batch_names or ())
 
     class _Batches(LightningDataModule):
         def train_dataloader(self) -> DataLoader:
@@ -260,6 +270,13 @@ def test_fit_logs_the_pooled_values_in_every_val_epoch(tmp_path) -> None:
 
         def val_dataloader(self) -> DataLoader:
             return DataLoader(batches, batch_size=None)
+
+    class _WithSplits(_Batches):
+        val_ds = batches
+        test_ds = test_batches
+
+        def test_dataloader(self) -> DataLoader:
+            return DataLoader(test_batches, batch_size=None)
 
     val_epochs: list[dict[str, float]] = []
 
@@ -270,7 +287,7 @@ def test_fit_logs_the_pooled_values_in_every_val_epoch(tmp_path) -> None:
 
     GradientTrainer(
         pipeline=pipe,
-        datamodule=_Batches(),
+        datamodule=_Batches() if test_batch_names is None else _WithSplits(),
         loss_nodes=[loss],
         metric_nodes=[seg],
         callbacks=[_Record()],
@@ -284,11 +301,40 @@ def test_fit_logs_the_pooled_values_in_every_val_epoch(tmp_path) -> None:
             optimizer=OptimizerConfig(name="adam", lr=1e-3),
         ),
     ).fit()
+    return seg, val_epochs
+
+
+def test_fit_logs_the_pooled_values_in_every_val_epoch(tmp_path) -> None:
+    """A fit with the sanity check on: each val epoch logs the pooled values of its own pass.
+
+    The sanity check runs the first two val batches before epoch 0. State that leaked from it,
+    or from one epoch into the next, would change the logged values or the confusion matrix.
+    """
+    seg, val_epochs = _fit_two_epochs(tmp_path)
 
     assert len(val_epochs) == 2
     for logged in val_epochs:
         assert _seg_values(logged, seg.POOLED_METRIC_NAMES) == _approx(POOLED)
-    assert seg.confusion_matrix().sum() == 80  # the five frames of the last val pass only
+    # This data module has no val_ds or test_ds, so nothing runs after the last val epoch: the
+    # counts are its five frames, and Lightning has reset the logged objects.
+    assert seg.confusion_matrix().sum() == 80
+    assert all(math.isnan(value) for value in seg.compute().values())
+
+
+def test_after_a_fit_compute_holds_the_post_fit_pass_over_the_test_split(tmp_path) -> None:
+    """cuvis-ai-core evaluates val and then test once a fit is done, when the data module has
+    those splits. ``evaluate_split`` leaves the pooled objects filled, so ``compute()`` and
+    ``confusion_matrix()`` then describe the test split, not the last val epoch.
+    """
+    seg, val_epochs = _fit_two_epochs(tmp_path, test_batch_names=UNEVEN_BATCHES)
+
+    assert len(val_epochs) == 2
+    expected = POOLED_UNEVEN["samplewise"]
+    pooled = seg.compute()
+    assert {name: pooled[name] for name in expected} == _approx(expected)
+    # The test split has no clean frame; the false alarm on the val split's frame B is gone.
+    assert math.isnan(pooled["false_alarm_frame_rate"])
+    assert seg.confusion_matrix().sum() == 48  # the three frames of the test split
 
 
 def test_confusion_matrix_survives_the_trainer_reset(tmp_path) -> None:
