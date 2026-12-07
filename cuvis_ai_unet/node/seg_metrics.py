@@ -3,9 +3,8 @@
 The builtin metric catalog has ``AnomalyDetectionMetrics`` (binary anomaly) but no segmentation
 metric node, so this node fills that gap. It runs at VAL/TEST only. The foreground metrics compare
 ``argmax >= 1`` with ``target >= 1`` the same way ``examples/lentils/_engine.py:evaluate`` computes
-them, so a TensorBoard ``val`` curve is comparable to the numbers ``evaluate.py`` reports. Every
-pass also counts false alarms on the frames without objects, and with ``num_classes`` set the node
-adds class-wise IoU and a confusion matrix.
+them. Every pass also counts false alarms on the frames without objects, and with
+``num_classes`` set the node adds class-wise IoU and a confusion matrix.
 
 A trainer turns per-batch metrics into one value per pass on one of two paths. A name in
 ``POOLED_METRIC_NAMES`` is pooled: cuvis-ai-core's ``GradientTrainer`` logs the live torchmetrics
@@ -15,6 +14,10 @@ computes the same objects once at the end of its pass. The logged value is then 
 over the whole pass. Every other name is logged per batch: Lightning averages the batch values
 weighted by the batch size, ``evaluate_split`` takes their plain mean. Every metric of this node
 is pooled, so its logged values do not depend on the batch size and equal ``compute()``.
+
+Only the trainer's logger gets these pooled values. The ``metrics`` port carries each batch's
+own values, so a node wired to the port, such as the ``TensorBoardMonitorNode`` that
+``examples/lentils/_engine.py`` adds with ``with_metrics=True``, writes per-batch values.
 
 In a distributed run the processes agree on which objects to log, and a process whose frames
 gave ``fg_dice`` no data feeds its ``DiceScore`` an update with zero frames. torchmetrics lacks
@@ -220,6 +223,10 @@ class SegMetrics(Node):
                 f"got {num_classes!r}"
             )
         if class_names is not None:
+            if isinstance(class_names, str):
+                raise ValueError(
+                    f"class_names must be a list of names, got the string {class_names!r}"
+                )
             class_names = list(class_names)
             if num_classes is None:
                 raise ValueError("class_names needs num_classes")

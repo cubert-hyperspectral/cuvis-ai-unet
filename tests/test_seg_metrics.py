@@ -5,8 +5,8 @@ only, pixel accuracy counts every frame, the class-wise IoU, the confusion matri
 false-alarm rates match hand-counted values, a class absent from a pass is NaN and stays out of
 ``miou_objects``, several batches pool to the values of one batch, and the state resets at
 ``batch_idx == 0``. The pipeline tests run the node through ``evaluate_split`` and
-``GradientTrainer.test`` and check that both report the pooled values, then reload a pipeline
-from its yaml through the plugin manifest.
+``GradientTrainer.test`` and check that both report the pooled values. The reload through the
+plugin manifest is an integration test in ``test_seg_metrics_reload.py``.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from cuvis_ai_unet.node.seg_metrics import SegMetrics
 pytestmark = pytest.mark.unit
 
 H = W = 8
-MANIFEST = Path(__file__).resolve().parents[1] / "plugins.yaml"
 NAMES = ["bg", "a", "b", "c", "d"]  # K = 5 classes for the hand-counted frames
 FALSE_ALARMS = {"false_alarm_frame_rate", "false_alarm_pixel_rate"}
 FOREGROUND = {"fg_iou", "fg_dice", "pixel_acc"}
@@ -112,7 +111,7 @@ POOLED_GLOBAL = {**POOLED, "fg_iou": (5 + 3) / (7 + 4), "fg_dice": 2 * (5 + 3) /
 BY_LEVEL = pytest.mark.parametrize(
     ("aggregation_level", "expected"), [("samplewise", POOLED), ("global", POOLED_GLOBAL)]
 )
-# The value the per-batch path logged before 0.6.0 for the batches [A, B], [C, F], [D]: the
+# The value the per-batch path of 0.5.0 logged for the batches [A, B], [C, F], [D]: the
 # batch [C, F] has no object frame and counted 0, and Lightning weighted the batches by size.
 OLD_LOGGED_FG_IOU = (2 * 5 / 7 + 2 * 0.0 + 1 * 3 / 4) / 5
 # The same metrics as a plain mean of the batch values of the batches [A, B], [C, F], [D].
@@ -315,7 +314,7 @@ def test_pass_of_clean_frames_only() -> None:
     out = node.forward(*_batch("B", "C"), context=_ctx(0))
     node.forward(*_batch("F"), context=_ctx(1))
 
-    # A batch without object frames reports no fg_iou or fg_dice (before 0.6.0 it reported 0).
+    # A batch without object frames reports no fg_iou or fg_dice (0.5.0 reported 0).
     assert set(_by_name(out)) == {"pixel_acc"} | FALSE_ALARMS
     pooled = node.compute()
     assert pooled["false_alarm_frame_rate"] == pytest.approx(1 / 3)
@@ -394,6 +393,7 @@ def test_without_num_classes_keeps_the_old_names_and_adds_false_alarms() -> None
         ({"num_classes": True}, "num_classes must be an int >= 2"),
         ({"num_classes": 3.0}, "num_classes must be an int >= 2"),
         ({"class_names": ["bg", "a"]}, "class_names needs num_classes"),
+        ({"num_classes": 3, "class_names": "abc"}, "class_names must be a list of names"),
         ({"num_classes": 3, "class_names": ["bg", "a"]}, "one name per class id"),
         ({"num_classes": 3, "class_names": ["bg", "a", "a"]}, "distinct, non-empty"),
         ({"num_classes": 3, "class_names": ["bg", "a", ""]}, "distinct, non-empty"),
@@ -606,43 +606,3 @@ def test_distributed_ranks_list_and_pool_the_same_metrics(
     assert results[0]["listed"] == results[1]["listed"] == names
     for result in results:
         assert result["values"] == _approx(expected)
-
-
-@pytest.mark.integration
-def test_reload_keeps_the_hparams_and_runs_at_val_and_test_only(tmp_path) -> None:
-    from cuvis_ai_core.pipeline.pipeline import CuvisPipeline
-    from cuvis_ai_core.utils.node_registry import NodeRegistry
-
-    from cuvis_ai_unet.node.dynunet import DynUNet
-
-    net = DynUNet(
-        name="DynUNet", mode="2d", in_channels=4, num_classes=5, features=(8, 16), tile_size=None
-    )
-    seg = SegMetrics(
-        name="SegMetrics", num_classes=5, class_names=NAMES, aggregation_level="global"
-    )
-    pipe = CuvisPipeline("seg_reload")
-    pipe.connect((net.outputs.logits, seg.inputs.logits))
-    pipe.save_to_file(str(tmp_path / "p.yaml"), save_weights=True)
-
-    registry = NodeRegistry()
-    registry.register_plugin(str(MANIFEST))
-    restored = CuvisPipeline.load_pipeline(
-        str(tmp_path / "p.yaml"), weights_path=str(tmp_path / "p.pt"), node_registry=registry
-    )
-    (loaded,) = [n for n in restored.nodes() if n.name == "SegMetrics"]
-    assert isinstance(loaded, SegMetrics)
-    assert loaded.num_classes == 5 and loaded.class_names == NAMES
-    assert loaded.aggregation_level == "global"
-    assert loaded.POOLED_METRIC_NAMES == seg.POOLED_METRIC_NAMES
-
-    targets = torch.zeros(1, 16, 16, dtype=torch.int32)
-    targets[0, 4:8, 4:8] = 2
-    batch = {"data": torch.randn(1, 16, 16, 4), "targets": targets}
-    assert ("SegMetrics", "metrics") not in restored.forward(
-        batch=batch, stage=ExecutionStage.TRAIN
-    )
-    for stage in (ExecutionStage.VAL, ExecutionStage.TEST):
-        out = restored.forward(batch=batch, stage=stage)
-        names = {m.name for m in out[("SegMetrics", "metrics")]}
-        assert FOREGROUND <= names, stage
