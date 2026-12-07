@@ -461,9 +461,9 @@ class SegMetrics(Node):
 
         Read this after a ``Predictor`` or ``evaluate_split`` pass: every name computes its
         torchmetrics object, so the values equal what the trainer logs. After
-        ``GradientTrainer.validate`` or ``test`` take the values the trainer returns: Lightning
-        resets the torchmetrics objects once it has logged them, so every name reads NaN here
-        afterwards.
+        ``GradientTrainer.fit``, ``validate`` or ``test`` take the values the trainer logs or
+        returns: Lightning resets the torchmetrics objects once it has logged them, so every
+        name reads NaN here afterwards.
         """
         nan = float("nan")
         return {
