@@ -13,7 +13,9 @@ object ``pooled_metrics()`` returns and Lightning computes it once at the end of
 computes the same objects once at the end of its pass. The logged value is then the value pooled
 over the whole pass. Every other name is logged per batch: Lightning averages the batch values
 weighted by the batch size, ``evaluate_split`` takes their plain mean. Every metric of this node
-is pooled, so its logged values do not depend on the batch size and equal ``compute()``.
+is pooled, so its logged values do not depend on the batch size. They equal ``compute()`` read
+after a ``Predictor`` or ``evaluate_split`` pass; after a ``GradientTrainer`` run ``compute()``
+reads NaN (see its docstring).
 
 Only the trainer's logger gets these pooled values. The ``metrics`` port carries each batch's
 own values, so a node wired to the port, such as the ``TensorBoardMonitorNode`` that
