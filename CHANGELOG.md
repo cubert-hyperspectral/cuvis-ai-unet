@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `DynUNet` returns float32 logits under mixed precision. Under the trainer's `16-mixed` or `bf16-mixed` autocast the direct (untiled) path returned the network's half-precision logits, and the pipeline's runtime check against the float32 `logits` port stopped training at the first batch. Both paths now cast the logits to float32; the tiled path already returned float32 from cuvis-ai-core's `sliding_window_inference`. The lentils runs train in `32-true` and were not affected.
+- `DynUNet`'s tiled path (val, test and inference on frames larger than `tile_size`) passes `amp=torch.is_autocast_enabled(...)` to cuvis-ai-core's `sliding_window_inference` instead of its default `amp=True`. Before, CUDA tiles ran in float16 also when the trainer ran `32-true`; now they follow the trainer's precision. On the CPU nothing changes: core runs the tiles in float32 there either way. Val and test numbers of earlier CUDA runs with tiling came from float16 tiles.
+
 ## 0.6.0 - 2026-12-07
 
 ### Added

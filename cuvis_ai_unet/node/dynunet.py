@@ -48,6 +48,7 @@ class DynUNetExportAdapter(torch.nn.Module):
     Runs the same steps as the node's direct (untiled) inference path: BHWC to
     NCHW, grid padding, the backbone, cropping, back to BHWC. No ``.item()``,
     no numpy, no branch on a tensor value, so the dynamo exporter can trace it.
+    Export runs in float32 without autocast, so the node's float32 cast is left out.
     Reads the net's weights and buffers; never mutates them.
     """
 
@@ -279,6 +280,8 @@ class DynUNet(Node):
 
         if self._should_tile(stage, x.shape[-2], x.shape[-1]):
             assert self.tile_size is not None
+            # Core's default amp=True would run CUDA tiles in float16 also under 32-true; this way
+            # CUDA tiles follow the trainer's precision (core runs CPU tiles in float32 always).
             logits = sliding_window_inference(
                 self.net,
                 x,
@@ -286,13 +289,19 @@ class DynUNet(Node):
                 overlap=self.tile_overlap,
                 gaussian=self.tile_gaussian,
                 weight_map=self._gauss(x.device),
+                amp=torch.is_autocast_enabled(x.device.type),
                 tile_batch=self.tile_batch,
             )
         else:
             x_p, revert = pad_hw_to_multiple(x, self.net.spatial_grid)
             logits = self.net(x_p)[revert]
 
-        logits = logits.permute(0, 2, 3, 1).contiguous()  # -> BHWC [B, H, W, num_classes]
+        # Under 16-mixed or bf16-mixed autocast the direct path returns half precision; the port
+        # declares float32. One dense copy for the BHWC layout and the cast together; without
+        # copy=True a float32 input would come back as a strided view of the NCHW buffer.
+        logits = logits.permute(0, 2, 3, 1).to(
+            torch.float32, memory_format=torch.contiguous_format, copy=True
+        )
         return {"logits": logits}
 
     # ----------------------------------------------------------------- export
