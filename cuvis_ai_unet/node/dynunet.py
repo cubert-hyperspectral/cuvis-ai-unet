@@ -48,7 +48,8 @@ class DynUNetExportAdapter(torch.nn.Module):
     Runs the same steps as the node's direct (untiled) inference path: BHWC to
     NCHW, grid padding, the backbone, cropping, back to BHWC. No ``.item()``,
     no numpy, no branch on a tensor value, so the dynamo exporter can trace it.
-    Export runs in float32 without autocast, so the node's float32 cast is left out.
+    It casts the logits to float32 like the node, so an export run inside an autocast
+    passes the exporter's dtype comparison with ``forward``.
     Reads the net's weights and buffers; never mutates them.
     """
 
@@ -62,7 +63,10 @@ class DynUNetExportAdapter(torch.nn.Module):
         x = data.permute(0, 3, 1, 2).contiguous()  # BHWC -> NCHW (C = bands)
         x_p, revert = pad_hw_to_multiple(x, self.spatial_grid)
         logits = self.net(x_p)[revert]
-        logits = logits.permute(0, 2, 3, 1).contiguous()  # -> BHWC [B, H, W, num_classes]
+        # -> BHWC [B, H, W, num_classes], float32 and dense, the same copy as the node's forward
+        logits = logits.permute(0, 2, 3, 1).to(
+            torch.float32, memory_format=torch.contiguous_format, copy=True
+        )
         return {"logits": logits}
 
 

@@ -56,6 +56,24 @@ def test_export_module_matches_forward(h: int, w: int) -> None:
     assert torch.allclose(got, expected, atol=1e-6)
 
 
+def test_export_module_matches_forward_dtype_under_autocast() -> None:
+    # The exporter compares the adapter's outputs with forward's, dtype included.
+    # Under an open autocast the backbone returns bfloat16; both must cast to float32.
+    node = _node()
+    adapter = node.export_module()
+    assert adapter is not None
+    adapter.eval()
+
+    data = torch.randn(1, 16, 16, BANDS)
+    with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16):
+        expected = node.forward(data)["logits"]
+        got = adapter(data=data)["logits"]
+
+    assert expected.dtype == torch.float32
+    assert got.dtype == expected.dtype
+    assert got.is_contiguous()
+
+
 def test_export_module_no_adapter_when_tiled() -> None:
     node = _node(tile_size=(16, 16))
     with pytest.raises(Exception, match="tile"):
