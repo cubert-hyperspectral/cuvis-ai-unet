@@ -123,8 +123,8 @@ rely on:
 
 - **Data loading dominates end-to-end inference.** Reading one 1000 x 1080 x 61 frame from its
   `.cu3s` recording takes about 0.16 s on an RTX 4090 (Cuvis SDK 3.6.1 on the GPU, every recording
-  kept open) vs ~46 ms of 2D compute (tile_batch 16, float16 tiles; see `tile_batch` above). In a DataLoader pass `read_ahead` overlaps
-  the read with the model step.
+  kept open) vs ~46 ms of 2D compute (tile_batch 16, float16 tiles; see `tile_batch` above). In a
+  DataLoader pass `read_ahead` overlaps the read with the model step.
 - Deep supervision is not implemented (multiple resolution heads complicate the output-port
   contract; add if metrics require it).
 

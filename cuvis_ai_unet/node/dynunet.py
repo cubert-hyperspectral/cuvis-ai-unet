@@ -48,8 +48,9 @@ class DynUNetExportAdapter(torch.nn.Module):
     Runs the same steps as the node's direct (untiled) inference path: BHWC to
     NCHW, grid padding, the backbone, cropping, back to BHWC. No ``.item()``,
     no numpy, no branch on a tensor value, so the dynamo exporter can trace it.
-    It casts the logits to float32 like the node, so an export run inside an autocast
-    passes the exporter's dtype comparison with ``forward``.
+    It casts the logits to float32 like the node, so both return the same dtype also
+    inside an autocast. Export still has to run outside an autocast: a graph traced
+    inside one carries the autocast's precision.
     Reads the net's weights and buffers; never mutates them.
     """
 
