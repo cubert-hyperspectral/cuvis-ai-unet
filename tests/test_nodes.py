@@ -4,6 +4,8 @@ These require a cuvis-ai env (cuvis_ai_core on the path); they skip cleanly
 where it is absent (e.g. a bare authoring machine).
 """
 
+import contextlib
+
 import pytest
 
 pytest.importorskip("cuvis_ai_core")
@@ -127,6 +129,33 @@ def test_tiling_asks_core_for_autocast_only_under_an_autocast(
     with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16, enabled=autocast):
         node.forward(torch.randn(1, 24, 20, BANDS), context=Context(stage=ExecutionStage.VAL))
     assert calls[0]["amp"] is autocast
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@pytest.mark.parametrize(
+    ("autocast", "expected"),
+    [(None, torch.float32), (torch.float16, torch.float16), (torch.bfloat16, torch.bfloat16)],
+)
+def test_cuda_tiles_run_at_the_callers_precision(
+    autocast: torch.dtype | None, expected: torch.dtype
+) -> None:
+    # Core's tiling opens its autocast without a dtype, so inside the caller's autocast the tiles
+    # keep the caller's dtype; outside one the node asks for none and the tiles run in float32.
+    node = _node(tile_size=(16, 16)).eval().cuda()
+    seen: list[torch.dtype] = []
+    handle = node.net.register_forward_hook(lambda _m, _i, out: seen.append(out.dtype))
+    amp = torch.autocast("cuda", dtype=autocast) if autocast else contextlib.nullcontext()
+    try:
+        with torch.no_grad(), amp:
+            out = node.forward(
+                torch.randn(1, 24, 20, BANDS, device="cuda"),
+                context=Context(stage=ExecutionStage.VAL),
+            )
+    finally:
+        handle.remove()
+    assert seen and set(seen) == {expected}
+    assert out["logits"].dtype == torch.float32
 
 
 class _Sink(Node):

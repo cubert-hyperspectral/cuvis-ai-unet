@@ -943,7 +943,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7" },
     { name = "pytest-cov", marker = "extra == 'dev'" },
     { name = "ruff", marker = "extra == 'dev'" },
-    { name = "torch", specifier = ">=2.1" },
+    { name = "torch", specifier = ">=2.4" },
     { name = "torchmetrics", specifier = ">=1.8.0" },
     { name = "torchvision" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=6.2.0" },

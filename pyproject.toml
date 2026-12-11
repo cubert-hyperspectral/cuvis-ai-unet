@@ -38,7 +38,7 @@ classifiers = [
 dependencies = [
   "cuvis-ai-core>=0.19.2",
   "cuvis-ai-schemas>=0.8.0",
-  "torch>=2.1",
+  "torch>=2.4",
   # SegMetrics pools its metrics with torchmetrics, which pytorch-lightning pulls in
   # anyway; 1.8.0 is the first release whose segmentation DiceScore takes aggregation_level.
   "torchmetrics>=1.8.0",
