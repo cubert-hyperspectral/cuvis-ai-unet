@@ -130,9 +130,10 @@ def main() -> None:
     # ---- Tiled full-frame inference + fg-IoU on the predict split
     # Lightning moves the module back to CPU after fit/validate; the Predictor runs
     # the pipeline on whatever device its parameters are on (it only moves the batch).
-    # Put the whole graph on the device so tiled inference runs on GPU (fp16 via
-    # autocast), not CPU — CuvisPipeline.to() cascades to every node module, the
-    # house convention (dinomaly's export/predict scripts + build_from_config).
+    # Put the whole graph on the device so tiled inference runs on the GPU, not the CPU.
+    # No autocast is open here, so the tiles run in float32. CuvisPipeline.to() cascades
+    # to every node module, the house convention (dinomaly's export/predict scripts +
+    # build_from_config).
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     pipeline.to(device)
     dm.setup(stage="predict")

@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `DynUNet` returns float32 logits under mixed precision. Under the trainer's `16-mixed` or `bf16-mixed` autocast the direct (untiled) path returned the network's half-precision logits, and the pipeline's runtime check against the float32 `logits` port stopped training at the first batch. Both paths now cast the logits to float32; the tiled path already returned float32 from cuvis-ai-core's `sliding_window_inference`. The lentils runs train in `32-true` and were not affected.
+- `DynUNet`'s tiled path (val, test and inference on frames larger than `tile_size`) passes `amp=torch.is_autocast_enabled(...)` to cuvis-ai-core's `sliding_window_inference` instead of its default `amp=True`. Before, CUDA tiles ran in float16 also when the trainer ran `32-true`; now they follow the trainer's precision. On the CPU nothing changes: core runs the tiles in float32 there either way. Val and test numbers of earlier CUDA runs with tiling came from float16 tiles.
+- Passes outside an autocast now run `DynUNet`'s CUDA tiles in float32 instead of float16: inference over gRPC (cuvis-ai-core's inference service opens no autocast) and the example scripts that call the pipeline directly (`examples/lentils/evaluate.py`, `examples/lentils/profile_pipeline.py`, `examples/diagnostics/smoke_two_phase.py`). Float32 tiles take about twice the activation memory of float16 tiles and run slower; the tile timings in the README predate this change. A `slow` test checks the tile dtype on a CUDA device.
+- `DynUNet`'s export adapter casts the logits to float32 as `forward` does, so the two return the same dtype also inside an autocast. An export still has to run outside an autocast: cuvis-ai-core traces the network in the autocast's precision, and ONNX Runtime refused the resulting bfloat16 `Conv` on the CPU. The float32 graph is unchanged; the exporter drops the cast there.
+- The torch floor is `torch>=2.4`, the first release whose `torch.is_autocast_enabled` takes a device type. Installs were not affected: cuvis-ai-core 0.19.2 and later require torch 2.11.
+
 ## 0.6.0 - 2026-12-07
 
 ### Added

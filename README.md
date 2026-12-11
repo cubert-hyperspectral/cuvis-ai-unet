@@ -105,6 +105,8 @@ are blended with a Gaussian importance map (nnU-Net v2 recipe) and accumulated i
   speedup for the 2D mode (~16× on an RTX 4090: 734 → 46 ms/frame at overlap 0.5) with **identical
   output** and a small memory increase; the shipped examples default to 16. It does not help the
   3D mode, which is already compute-bound. `tile_batch: 1` reproduces the serial path exactly.
+  These timings predate the change that runs CUDA tiles in float32 outside an autocast (inference
+  included), so measure again before quoting them for float32 tiles.
 
 ## Prerequisites for the examples and notebooks
 
@@ -121,8 +123,8 @@ rely on:
 
 - **Data loading dominates end-to-end inference.** Reading one 1000 x 1080 x 61 frame from its
   `.cu3s` recording takes about 0.16 s on an RTX 4090 (Cuvis SDK 3.6.1 on the GPU, every recording
-  kept open) vs ~46 ms of 2D compute (tile_batch 16). In a DataLoader pass `read_ahead` overlaps
-  the read with the model step.
+  kept open) vs ~46 ms of 2D compute (tile_batch 16, float16 tiles; see `tile_batch` above). In a
+  DataLoader pass `read_ahead` overlaps the read with the model step.
 - Deep supervision is not implemented (multiple resolution heads complicate the output-port
   contract; add if metrics require it).
 
