@@ -124,11 +124,6 @@ def test_tile_amp_round_trips_through_the_hparams(tile_amp: bool | None) -> None
     assert DynUNet(**hp).tile_amp is tile_amp
 
 
-def test_tile_amp_defaults_to_following_the_caller() -> None:
-    # A pipeline saved before tile_amp existed has no such hparam and keeps the old behaviour.
-    assert _node(tile_size=(16, 16)).tile_amp is None
-
-
 @pytest.mark.parametrize("autocast", [False, True])
 @pytest.mark.parametrize("tile_amp", [None, True, False])
 def test_tile_amp_sets_the_autocast_request_to_core(

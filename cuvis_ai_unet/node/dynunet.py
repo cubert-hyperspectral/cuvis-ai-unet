@@ -109,16 +109,11 @@ class DynUNet(Node):
         GPU better for small tiles; the result is unchanged (same tiles/weights),
         only throughput and memory differ.
     tile_amp
-        Precision of the tiles on CUDA, passed to cuvis-ai-core's
-        ``sliding_window_inference`` as its ``amp`` argument. ``None`` (default)
-        follows the caller: tiles run under autocast only inside the caller's own
-        autocast (a ``16-mixed`` or ``bf16-mixed`` trainer) and keep its dtype,
-        otherwise in float32. ``True`` runs them under autocast also without an
-        outer one, in float16 (faster inference outside a trainer, for example over
-        gRPC); inside an outer autocast they keep its dtype. ``False`` runs them in
-        float32 always, also inside an outer autocast. On the CPU core never
-        autocasts the tiles, so this setting changes nothing there. The logits are
-        float32 in every case.
+        Precision of the CUDA tiles; core's ``sliding_window_inference(amp=...)``.
+        ``None`` (default) follows the caller: the dtype of its autocast, else float32.
+        ``True``: inside an autocast its dtype, else float16 (faster inference, e.g.
+        over gRPC). ``False``: float32 always, also inside an autocast. No effect on
+        the CPU, where the tiles run in float32; the logits are float32 in every case.
     """
 
     _category = NodeCategory.MODEL
@@ -301,9 +296,9 @@ class DynUNet(Node):
             assert self.tile_size is not None
             # tile_amp=None follows the caller: core's default amp=True would run CUDA tiles in
             # float16 also under 32-true. Core runs CPU tiles in float32 always.
-            amp = self.tile_amp
-            if amp is None:
-                amp = torch.is_autocast_enabled(x.device.type)
+            amp = (
+                torch.is_autocast_enabled(x.device.type) if self.tile_amp is None else self.tile_amp
+            )
             logits = sliding_window_inference(
                 self.net,
                 x,
