@@ -124,6 +124,18 @@ def test_tile_amp_round_trips_through_the_hparams(tile_amp: bool | None) -> None
     assert DynUNet(**hp).tile_amp is tile_amp
 
 
+@pytest.mark.parametrize("bad", ["false", "None", 0, 1])
+def test_tile_amp_rejects_values_that_are_not_none_or_bool(bad: object) -> None:
+    # bool("false") is True, so a quoted yaml value must not slip through as a flag.
+    with pytest.raises(ValueError, match="tile_amp"):
+        _node(tile_size=(16, 16), tile_amp=bad)
+
+
+def test_tile_amp_without_tile_size_warns() -> None:
+    with pytest.warns(UserWarning, match="tile_amp=True has no effect without tile_size"):
+        _node(tile_amp=True)
+
+
 @pytest.mark.parametrize("autocast", [False, True])
 @pytest.mark.parametrize("tile_amp", [None, True, False])
 def test_tile_amp_sets_the_autocast_request_to_core(

@@ -114,6 +114,8 @@ class DynUNet(Node):
         ``True``: inside an autocast its dtype, else float16 (faster inference, e.g.
         over gRPC). ``False``: float32 always, also inside an autocast. No effect on
         the CPU, where the tiles run in float32; the logits are float32 in every case.
+        Acts on the sliding-window path only: training and frames no larger than
+        ``tile_size`` run the direct path in the caller's autocast.
     """
 
     _category = NodeCategory.MODEL
@@ -172,6 +174,9 @@ class DynUNet(Node):
             raise ValueError(f"tile_overlap must be in [0, 1), got {tile_overlap}")
         if int(tile_batch) < 1:
             raise ValueError(f"tile_batch must be >= 1, got {tile_batch}")
+        if tile_amp is not None and not isinstance(tile_amp, bool):
+            # bool("false") is True: a quoted yaml value would silently flip the precision.
+            raise ValueError(f"tile_amp must be None, true or false, got {tile_amp!r}")
         self.mode = mode
         self.in_channels = int(in_channels)
         self.num_classes = int(num_classes)
@@ -184,7 +189,7 @@ class DynUNet(Node):
         self.tile_overlap = float(tile_overlap)
         self.tile_gaussian = bool(tile_gaussian)
         self.tile_batch = int(tile_batch)
-        self.tile_amp = None if tile_amp is None else bool(tile_amp)
+        self.tile_amp = tile_amp
 
         super().__init__(
             mode=mode,
@@ -235,6 +240,12 @@ class DynUNet(Node):
     def _validate_tiling(self) -> None:
         """Validate tile config against the backbone grid; warn on degenerate sizes."""
         gh, gw = self.net.spatial_grid
+        if self.tile_amp is not None and self.tile_size is None:
+            warnings.warn(
+                f"tile_amp={self.tile_amp} has no effect without tile_size: every input runs "
+                f"the direct path in the caller's autocast.",
+                stacklevel=3,
+            )
         if self.tile_size is not None:
             th, tw = self.tile_size
             if th % gh or tw % gw:

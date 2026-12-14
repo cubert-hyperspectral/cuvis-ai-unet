@@ -112,7 +112,9 @@ are blended with a Gaussian importance map (nnU-Net v2 recipe) and accumulated i
   (gRPC inference, scripts) in float32. `true` runs them in float16 also outside an autocast,
   which is faster and needs less memory; set it in an inference pipeline. `false` runs them in
   float32 always, also under a mixed-precision trainer. No effect on the CPU, where the tiles
-  always run in float32; the logits are float32 in every case.
+  always run in float32; the logits are float32 in every case. It acts on the sliding-window path
+  only: training and frames no larger than `tile_size` run the direct path in the caller's
+  autocast, and without `tile_size` the node warns that `tile_amp` does nothing.
 
 ## Prerequisites for the examples and notebooks
 
@@ -129,7 +131,7 @@ rely on:
 
 - **Data loading dominates end-to-end inference.** Reading one 1000 x 1080 x 61 frame from its
   `.cu3s` recording takes about 0.16 s on an RTX 4090 (Cuvis SDK 3.6.1 on the GPU, every recording
-  kept open) vs ~46 ms of 2D compute (tile_batch 16, float16 tiles; see `tile_batch` above). In a
+  kept open) vs ~46 ms of 2D compute (tile_batch 16, float16 tiles, today `tile_amp: true`; see `tile_batch` above). In a
   DataLoader pass `read_ahead` overlaps the read with the model step.
 - Deep supervision is not implemented (multiple resolution heads complicate the output-port
   contract; add if metrics require it).
