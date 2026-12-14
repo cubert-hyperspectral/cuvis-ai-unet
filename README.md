@@ -107,6 +107,12 @@ are blended with a Gaussian importance map (nnU-Net v2 recipe) and accumulated i
   3D mode, which is already compute-bound. `tile_batch: 1` reproduces the serial path exactly.
   These timings predate the change that runs CUDA tiles in float32 outside an autocast (inference
   included), so measure again before quoting them for float32 tiles.
+- **`tile_amp`** (default `None`) — precision of the tiles on CUDA. `None` follows the caller:
+  inside a `16-mixed` or `bf16-mixed` trainer the tiles run in its dtype, outside an autocast
+  (gRPC inference, scripts) in float32. `true` runs them in float16 also outside an autocast,
+  which is faster and needs less memory; set it in an inference pipeline. `false` runs them in
+  float32 always, also under a mixed-precision trainer. No effect on the CPU, where the tiles
+  always run in float32; the logits are float32 in every case.
 
 ## Prerequisites for the examples and notebooks
 

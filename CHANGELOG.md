@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `DynUNet` hparam `tile_amp` (`None`, `true` or `false`) sets the precision of the CUDA tiles and goes to cuvis-ai-core's `sliding_window_inference` as its `amp` argument. `None`, the default, follows the caller's autocast as described under Fixed. `true` runs the tiles in float16 also outside an autocast, as before the change listed there, so an inference pipeline (gRPC from CUVIS.NEXT, scripts) gets the faster float16 tiles back; inside a trainer's autocast the tiles keep its dtype. `false` runs them in float32 always, also under `16-mixed` or `bf16-mixed`. On the CPU the setting has no effect. A pipeline yaml without `tile_amp` loads with `None` and runs as before. The `slow` CUDA test checks the tile dtype for all three values.
+
 ### Fixed
 
 - `DynUNet` returns float32 logits under mixed precision. Under the trainer's `16-mixed` or `bf16-mixed` autocast the direct (untiled) path returned the network's half-precision logits, and the pipeline's runtime check against the float32 `logits` port stopped training at the first batch. Both paths now cast the logits to float32; the tiled path already returned float32 from cuvis-ai-core's `sliding_window_inference`. The lentils runs train in `32-true` and were not affected.

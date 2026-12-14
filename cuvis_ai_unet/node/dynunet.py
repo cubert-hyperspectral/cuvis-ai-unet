@@ -108,6 +108,17 @@ class DynUNet(Node):
         tiled inference (default 1 = one tile per forward). Larger values fill the
         GPU better for small tiles; the result is unchanged (same tiles/weights),
         only throughput and memory differ.
+    tile_amp
+        Precision of the tiles on CUDA, passed to cuvis-ai-core's
+        ``sliding_window_inference`` as its ``amp`` argument. ``None`` (default)
+        follows the caller: tiles run under autocast only inside the caller's own
+        autocast (a ``16-mixed`` or ``bf16-mixed`` trainer) and keep its dtype,
+        otherwise in float32. ``True`` runs them under autocast also without an
+        outer one, in float16 (faster inference outside a trainer, for example over
+        gRPC); inside an outer autocast they keep its dtype. ``False`` runs them in
+        float32 always, also inside an outer autocast. On the CPU core never
+        autocasts the tiles, so this setting changes nothing there. The logits are
+        float32 in every case.
     """
 
     _category = NodeCategory.MODEL
@@ -155,6 +166,7 @@ class DynUNet(Node):
         tile_overlap: float = 0.5,
         tile_gaussian: bool = True,
         tile_batch: int = 1,
+        tile_amp: bool | None = None,
         **kwargs: Any,
     ) -> None:
         if in_channels <= 0:
@@ -177,6 +189,7 @@ class DynUNet(Node):
         self.tile_overlap = float(tile_overlap)
         self.tile_gaussian = bool(tile_gaussian)
         self.tile_batch = int(tile_batch)
+        self.tile_amp = None if tile_amp is None else bool(tile_amp)
 
         super().__init__(
             mode=mode,
@@ -191,6 +204,7 @@ class DynUNet(Node):
             tile_overlap=self.tile_overlap,
             tile_gaussian=self.tile_gaussian,
             tile_batch=self.tile_batch,
+            tile_amp=self.tile_amp,
             **kwargs,
         )
 
@@ -285,8 +299,11 @@ class DynUNet(Node):
 
         if self._should_tile(stage, x.shape[-2], x.shape[-1]):
             assert self.tile_size is not None
-            # Core's default amp=True would run CUDA tiles in float16 also under 32-true; this way
-            # CUDA tiles follow the trainer's precision (core runs CPU tiles in float32 always).
+            # tile_amp=None follows the caller: core's default amp=True would run CUDA tiles in
+            # float16 also under 32-true. Core runs CPU tiles in float32 always.
+            amp = self.tile_amp
+            if amp is None:
+                amp = torch.is_autocast_enabled(x.device.type)
             logits = sliding_window_inference(
                 self.net,
                 x,
@@ -294,7 +311,7 @@ class DynUNet(Node):
                 overlap=self.tile_overlap,
                 gaussian=self.tile_gaussian,
                 weight_map=self._gauss(x.device),
-                amp=torch.is_autocast_enabled(x.device.type),
+                amp=amp,
                 tile_batch=self.tile_batch,
             )
         else:

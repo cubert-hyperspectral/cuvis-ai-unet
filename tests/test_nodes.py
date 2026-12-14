@@ -117,32 +117,59 @@ def test_stage_gating(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("tile_amp", [None, True, False])
+def test_tile_amp_round_trips_through_the_hparams(tile_amp: bool | None) -> None:
+    hp = _node(tile_size=(16, 16), tile_amp=tile_amp).hparams
+    assert hp["tile_amp"] is tile_amp
+    assert DynUNet(**hp).tile_amp is tile_amp
+
+
+def test_tile_amp_defaults_to_following_the_caller() -> None:
+    # A pipeline saved before tile_amp existed has no such hparam and keeps the old behaviour.
+    assert _node(tile_size=(16, 16)).tile_amp is None
+
+
 @pytest.mark.parametrize("autocast", [False, True])
-def test_tiling_asks_core_for_autocast_only_under_an_autocast(
-    monkeypatch: pytest.MonkeyPatch, autocast: bool
+@pytest.mark.parametrize("tile_amp", [None, True, False])
+def test_tile_amp_sets_the_autocast_request_to_core(
+    monkeypatch: pytest.MonkeyPatch, autocast: bool, tile_amp: bool | None
 ) -> None:
-    # Core's tiling runs CUDA tiles in float16 by default, also under 32-true. The node asks for
-    # autocast only when the caller runs one, so on CUDA the tiles follow the trainer's
-    # precision; on the CPU core runs them in float32 either way. This checks the request.
+    # Core's tiling runs CUDA tiles in float16 by default, also under 32-true. With tile_amp=None
+    # the node asks for autocast only when the caller runs one, so on CUDA the tiles follow the
+    # trainer's precision; True and False ask for it or not regardless of the caller. On the CPU
+    # core runs the tiles in float32 either way. This checks the request.
     calls = _spy_tiling(monkeypatch)
-    node = _node("2d", tile_size=(16, 16)).eval()
+    node = _node("2d", tile_size=(16, 16), tile_amp=tile_amp).eval()
     with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16, enabled=autocast):
         node.forward(torch.randn(1, 24, 20, BANDS), context=Context(stage=ExecutionStage.VAL))
-    assert calls[0]["amp"] is autocast
+    expected = autocast if tile_amp is None else tile_amp
+    assert calls[0]["amp"] is expected
 
 
 @pytest.mark.slow
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
 @pytest.mark.parametrize(
-    ("autocast", "expected"),
-    [(None, torch.float32), (torch.float16, torch.float16), (torch.bfloat16, torch.bfloat16)],
+    ("tile_amp", "autocast", "expected"),
+    [
+        (None, None, torch.float32),
+        (None, torch.float16, torch.float16),
+        (None, torch.bfloat16, torch.bfloat16),
+        (True, None, torch.float16),
+        (True, torch.float16, torch.float16),
+        (True, torch.bfloat16, torch.bfloat16),
+        (False, None, torch.float32),
+        (False, torch.float16, torch.float32),
+        (False, torch.bfloat16, torch.float32),
+    ],
 )
-def test_cuda_tiles_run_at_the_callers_precision(
-    autocast: torch.dtype | None, expected: torch.dtype
+def test_cuda_tiles_run_at_the_precision_tile_amp_picks(
+    tile_amp: bool | None, autocast: torch.dtype | None, expected: torch.dtype
 ) -> None:
     # Core's tiling opens its autocast without a dtype, so inside the caller's autocast the tiles
-    # keep the caller's dtype; outside one the node asks for none and the tiles run in float32.
-    node = _node(tile_size=(16, 16)).eval().cuda()
+    # keep the caller's dtype and outside one they run in float16. tile_amp=None asks for it only
+    # inside the caller's autocast, True always; False asks for none, and core's disabled autocast
+    # also turns the caller's off, so the tiles run in float32.
+    node = _node(tile_size=(16, 16), tile_amp=tile_amp).eval().cuda()
     seen: list[torch.dtype] = []
     handle = node.net.register_forward_hook(lambda _m, _i, out: seen.append(out.dtype))
     amp = torch.autocast("cuda", dtype=autocast) if autocast else contextlib.nullcontext()
