@@ -4,7 +4,8 @@ The manifest-loading smoke (test_plugin_manifest_loading) proves the nodes resol
 from the manifest; this proves the stronger reload contract the plugin skill calls
 out — a built pipeline serializes, rebuilds from its config through a fresh
 NodeRegistry, restores its weights, and reproduces its output to within a 1e-6
-tolerance. It uses
+tolerance. It also checks that the ``tile_amp`` hparam survives the reload and that a yaml
+written before ``tile_amp`` existed loads with ``None``. It uses
 only the plugin's own nodes (DynUNet + the loss nodes), so it needs neither the
 augment plugin nor the running-stats normalizer, and runs CPU-only.
 """
@@ -14,6 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 MANIFEST = Path(__file__).resolve().parents[1] / "plugins.yaml"
 
@@ -35,7 +37,8 @@ def test_pipeline_save_load_forward_roundtrip(tmp_path) -> None:
         in_channels=in_channels,
         num_classes=num_classes,
         features=(8, 16),
-        tile_size=None,  # small synthetic frame -> direct (untiled) forward
+        tile_size=(16, 16),  # 32 x 40 frame -> the sliding-window path at INFERENCE
+        tile_amp=True,
     )
     dice = DiceLoss(name="DiceLoss")
     ce = CrossEntropyLoss(name="CrossEntropyLoss")
@@ -66,3 +69,22 @@ def test_pipeline_save_load_forward_roundtrip(tmp_path) -> None:
 
     assert after.shape == before.shape
     assert torch.allclose(before, after, atol=1e-6)  # reload reproduces the output
+    assert _dynunet(restored).tile_amp is True
+
+    # A yaml written before tile_amp existed loads with None: the tiles follow the caller.
+    path = tmp_path / "p.yaml"
+    config = yaml.safe_load(path.read_text())
+    (node_cfg,) = [n for n in config["nodes"] if n["name"] == "DynUNet"]
+    assert node_cfg["hparams"].pop("tile_amp") is True
+    path.write_text(yaml.safe_dump(config, sort_keys=False))
+    old = CuvisPipeline.load_pipeline(
+        str(path), weights_path=str(tmp_path / "p.pt"), node_registry=fresh
+    )
+    assert _dynunet(old).tile_amp is None
+    old_out = old.forward(batch=batch, stage=ExecutionStage.INFERENCE)[("DynUNet", "logits")]
+    assert torch.allclose(before, old_out, atol=1e-6)  # on the CPU tile_amp changes nothing
+
+
+def _dynunet(pipe):  # noqa: ANN001, ANN202
+    (node,) = [n for n in pipe.nodes() if n.name == "DynUNet"]
+    return node

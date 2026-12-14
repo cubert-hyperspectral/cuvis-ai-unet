@@ -108,6 +108,14 @@ class DynUNet(Node):
         tiled inference (default 1 = one tile per forward). Larger values fill the
         GPU better for small tiles; the result is unchanged (same tiles/weights),
         only throughput and memory differ.
+    tile_amp
+        Precision of the CUDA tiles; core's ``sliding_window_inference(amp=...)``.
+        ``None`` (default) follows the caller: the dtype of its autocast, else float32.
+        ``True``: inside an autocast its dtype, else float16 (faster inference, e.g.
+        over gRPC). ``False``: float32 always, also inside an autocast. No effect on
+        the CPU, where the tiles run in float32; the logits are float32 in every case.
+        Acts on the sliding-window path only: training and frames no larger than
+        ``tile_size`` run the direct path in the caller's autocast.
     """
 
     _category = NodeCategory.MODEL
@@ -155,6 +163,7 @@ class DynUNet(Node):
         tile_overlap: float = 0.5,
         tile_gaussian: bool = True,
         tile_batch: int = 1,
+        tile_amp: bool | None = None,
         **kwargs: Any,
     ) -> None:
         if in_channels <= 0:
@@ -165,6 +174,9 @@ class DynUNet(Node):
             raise ValueError(f"tile_overlap must be in [0, 1), got {tile_overlap}")
         if int(tile_batch) < 1:
             raise ValueError(f"tile_batch must be >= 1, got {tile_batch}")
+        if tile_amp is not None and not isinstance(tile_amp, bool):
+            # bool("false") is True: a quoted yaml value would silently flip the precision.
+            raise ValueError(f"tile_amp must be None, true or false, got {tile_amp!r}")
         self.mode = mode
         self.in_channels = int(in_channels)
         self.num_classes = int(num_classes)
@@ -177,6 +189,7 @@ class DynUNet(Node):
         self.tile_overlap = float(tile_overlap)
         self.tile_gaussian = bool(tile_gaussian)
         self.tile_batch = int(tile_batch)
+        self.tile_amp = tile_amp
 
         super().__init__(
             mode=mode,
@@ -191,6 +204,7 @@ class DynUNet(Node):
             tile_overlap=self.tile_overlap,
             tile_gaussian=self.tile_gaussian,
             tile_batch=self.tile_batch,
+            tile_amp=self.tile_amp,
             **kwargs,
         )
 
@@ -226,6 +240,12 @@ class DynUNet(Node):
     def _validate_tiling(self) -> None:
         """Validate tile config against the backbone grid; warn on degenerate sizes."""
         gh, gw = self.net.spatial_grid
+        if self.tile_amp is not None and self.tile_size is None:
+            warnings.warn(
+                f"tile_amp={self.tile_amp} has no effect without tile_size: every input runs "
+                f"the direct path in the caller's autocast.",
+                stacklevel=3,
+            )
         if self.tile_size is not None:
             th, tw = self.tile_size
             if th % gh or tw % gw:
@@ -285,8 +305,11 @@ class DynUNet(Node):
 
         if self._should_tile(stage, x.shape[-2], x.shape[-1]):
             assert self.tile_size is not None
-            # Core's default amp=True would run CUDA tiles in float16 also under 32-true; this way
-            # CUDA tiles follow the trainer's precision (core runs CPU tiles in float32 always).
+            # tile_amp=None follows the caller: core's default amp=True would run CUDA tiles in
+            # float16 also under 32-true. Core runs CPU tiles in float32 always.
+            amp = (
+                torch.is_autocast_enabled(x.device.type) if self.tile_amp is None else self.tile_amp
+            )
             logits = sliding_window_inference(
                 self.net,
                 x,
@@ -294,7 +317,7 @@ class DynUNet(Node):
                 overlap=self.tile_overlap,
                 gaussian=self.tile_gaussian,
                 weight_map=self._gauss(x.device),
-                amp=torch.is_autocast_enabled(x.device.type),
+                amp=amp,
                 tile_batch=self.tile_batch,
             )
         else:
