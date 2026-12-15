@@ -62,6 +62,11 @@ repo: "https://github.com/cubert-hyperspectral/cuvis-ai-unet.git"
 tag: "v0.6.0"
 capabilities:
   - class_name: cuvis_ai_unet.node.dynunet.DynUNet
+  - class_name: cuvis_ai_unet.node.losses.DiceLoss
+  - class_name: cuvis_ai_unet.node.losses.CrossEntropyLoss
+  - class_name: cuvis_ai_unet.node.losses.OHEMCrossEntropyLoss
+  - class_name: cuvis_ai_unet.node.seg_metrics.SegMetrics
+  - class_name: cuvis_ai_unet.node.scoring.SegmentationAnomalyScore
 ```
 
 The repo root ships the local-path manifest as [plugins.yaml](plugins.yaml).
@@ -130,7 +135,6 @@ rely on:
 - `cuvis_ai_unet/blocks.py` — mode-aware convolution building blocks.
 - `cuvis_ai_unet/net.py` — the pure-PyTorch U-Net module.
 - `cuvis_ai_unet/node/dynunet.py` — the `DynUNet` cuvis-ai node (BHWC port wrapper); sliding-window inference and boundary padding come from `cuvis_ai_core.utils.tiling`.
-- `cuvis_ai_unet/node/losses.py` — `DiceLoss` and `CrossEntropyLoss` loss nodes.
 - `cuvis_ai_unet/transforms.py` — vendored `RandomForegroundBiasedCrop` (leaves once upstream ships).
 - `examples/lentils/` — shared engine + `train.py` / `evaluate.py` / `profile_pipeline.py`.
 - `examples/diagnostics/` — development-era diagnostic scripts (kept runnable, see its README).

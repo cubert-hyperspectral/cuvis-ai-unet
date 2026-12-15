@@ -20,7 +20,12 @@ def test_manifest_loads_and_registers_nodes() -> None:
     registry.register_plugin(str(MANIFEST))
     assert "unet" in registry.list_plugins()
     for class_name in UNET_CLASSES:
-        assert registry.get(class_name) is not None, f"{class_name} not resolvable"
+        # The short name resolves only through the registered manifest; NodeRegistry.get imports
+        # a full class path directly, whether the manifest lists it or not.
+        short_name = class_name.rsplit(".", 1)[1]
+        assert registry.get(short_name) is not None, (
+            f"{short_name} not resolvable from the manifest"
+        )
 
 
 def test_manifest_lists_dynunet_only() -> None:

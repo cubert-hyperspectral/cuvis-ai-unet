@@ -1,7 +1,8 @@
 """Integration tests for the cuvis-ai node wrappers.
 
 These require a cuvis-ai env (cuvis_ai_core on the path); they skip cleanly
-where it is absent (e.g. a bare authoring machine).
+where it is absent (e.g. a bare authoring machine). The two loss tests also need
+cuvis-ai itself (the dev extra), whose built-in losses they run, and skip without it.
 """
 
 import contextlib
@@ -13,7 +14,6 @@ pytest.importorskip("cuvis_ai_core")
 from typing import Any  # noqa: E402
 
 import torch  # noqa: E402
-from cuvis_ai.node.losses import CrossEntropyLoss, DiceLoss  # noqa: E402
 from cuvis_ai_core.node import Node  # noqa: E402
 from cuvis_ai_core.pipeline.pipeline import CuvisPipeline  # noqa: E402
 from cuvis_ai_schemas.enums import ExecutionStage, NodeCategory, NodeTag  # noqa: E402
@@ -214,9 +214,10 @@ def test_bottleneck_and_depth_warnings() -> None:
         )  # depth grid 4 > 3 bands
 
 
-@pytest.mark.parametrize("loss_cls", [DiceLoss, CrossEntropyLoss])
-def test_dynunet_trains_through_the_builtin_losses(loss_cls: type) -> None:
+@pytest.mark.parametrize("loss_name", ["DiceLoss", "CrossEntropyLoss"])
+def test_dynunet_trains_through_the_builtin_losses(loss_name: str) -> None:
     # The losses are cuvis-ai built-ins; DynUNet's BHWC logits feed them and get a gradient.
+    loss_cls = getattr(pytest.importorskip("cuvis_ai.node.losses"), loss_name)
     node = _node()
     logits = node.forward(torch.randn(B, H, W, BANDS))["logits"]
     targets = torch.randint(0, K, (B, H, W, 1))
@@ -230,9 +231,10 @@ def test_dynunet_trains_through_the_builtin_losses(loss_cls: type) -> None:
 
 
 def test_binary_target_single_logit() -> None:
+    losses = pytest.importorskip("cuvis_ai.node.losses")
     node = _node(num_classes=1)
     logits = node.forward(torch.randn(B, H, W, BANDS))["logits"]
     assert logits.shape == (B, H, W, 1)
     targets = (torch.rand(B, H, W, 1) > 0.5).long()
-    loss = DiceLoss().forward(logits, targets)["loss"]
+    loss = losses.DiceLoss().forward(logits, targets)["loss"]
     assert loss.dim() == 0
