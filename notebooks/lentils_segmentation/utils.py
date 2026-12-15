@@ -20,7 +20,7 @@ The notebooks fetch the 61-band VNIR (430–910 nm) foreign-object dataset from 
 frame: recording, index, COCO file) and **splits/adaclip.json** (a core ``DataSplitConfig`` of
 file-index selectors), which cuvis-ai-dataloader's ``MultiCu3sDataModule`` (``cu3s_multi``) reads
 as they are: every frame comes straight from its cu3s recording, its ``mask`` holds the COCO
-category ids. Reading cu3s needs ``cuvis-ai-dataloader[cu3s,coco]`` + the Cuvis SDK.
+category ids. Reading cu3s needs ``cuvis-ai-dataloader[cu3s,coco]`` + the CUVIS.SDK.
 """
 
 from __future__ import annotations

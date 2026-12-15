@@ -39,7 +39,7 @@ ap.add_argument(
     "--num-workers",
     type=int,
     default=0,
-    help="DataLoader workers; keep 0 (the cuvis SDK reads in this process and workers "
+    help="DataLoader workers; keep 0 (the CUVIS.SDK reads in this process and workers "
     "cannot use it on the GPU)",
 )
 ap.add_argument("--batch", type=int, default=8, help="3D@128 needs 4 (batch 8 OOMs the GPU)")

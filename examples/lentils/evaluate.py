@@ -58,7 +58,7 @@ def main() -> None:
         "--sdk-cuda",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="process the cubes with the Cuvis SDK on the GPU; --no-sdk-cuda processes them on "
+        help="process the cubes with the CUVIS.SDK on the GPU; --no-sdk-cuda processes them on "
         "the CPU (no SDK memory on the GPU, slower)",
     )
     ap.add_argument("--device", default=None)

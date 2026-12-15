@@ -70,14 +70,14 @@ dev = [
 ]
 # Runtime deps for the lentils tutorial notebooks / HF end-to-end path: `uv sync --extra notebooks`.
 # `cuvis-ai-dataloader[cu3s]` pulls the `cuvis` SDK binding transitively, but its version must match
-# the locally installed cuvis SDK (machine-specific), so that pin is a documented step in the
+# the locally installed CUVIS.SDK (machine-specific), so that pin is a documented step in the
 # notebooks, not a hard pin here.
 notebooks = [
   # cu3s_multi bounds its open recordings (max_open_sessions, 0.8.2) and reads a recording's frame
-  # rate only when asked (0.9.0), so the Cuvis SDK no longer logs an error for every opened recording.
+  # rate only when asked (0.9.0), so the CUVIS.SDK no longer logs an error for every opened recording.
   "cuvis-ai-dataloader[cu3s,coco]>=0.9.1",
   # Core 0.19.3+ runs the post-fit steps on the readers the fit already holds instead of
-  # reopening every val recording, which with the Cuvis SDK on the GPU ran an 8 GB card out of
+  # reopening every val recording, which with the CUVIS.SDK on the GPU ran an 8 GB card out of
   # memory.
   "cuvis-ai-core>=0.19.3",
   # The notebooks wire Standardize with fitted statistics (cuvis-ai 0.21.0, which removed

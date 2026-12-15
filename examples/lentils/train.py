@@ -13,7 +13,7 @@ persample``) the read-once run reached test fg-IoU 0.810 in 11716 s from cu3s, t
 0.814 in 18250 s from NPZ.
 
 On an 8 GB GPU (a laptop) add ``--features 16 32 64 128 256``: every frame of a batch reaches the
-GPU whole (1000 x 1080 x 61, 264 MB as float32) before it is cropped, and the Cuvis SDK needs
+GPU whole (1000 x 1080 x 61, 264 MB as float32) before it is cropped, and the CUVIS.SDK needs
 room next to it. ``--no-sdk-cuda`` processes the cubes on the CPU instead (no SDK memory on the
 GPU, slower).
 
@@ -73,7 +73,7 @@ def main() -> None:
         "--num-workers",
         type=int,
         default=0,
-        help="DataLoader workers; keep 0 (the cuvis SDK reads in this process and workers "
+        help="DataLoader workers; keep 0 (the CUVIS.SDK reads in this process and workers "
         "cannot use it on the GPU)",
     )
     ap.add_argument(
@@ -97,7 +97,7 @@ def main() -> None:
         "--sdk-cuda",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="process the cubes with the Cuvis SDK on the GPU; --no-sdk-cuda processes them on "
+        help="process the cubes with the CUVIS.SDK on the GPU; --no-sdk-cuda processes them on "
         "the CPU (no SDK memory on the GPU, slower)",
     )
     ap.add_argument(

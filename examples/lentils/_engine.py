@@ -225,7 +225,7 @@ def make_datamodule(
     ``samples_per_frame`` (N fg-biased crops per frame per epoch) is applied by the base
     datamodule to the *train* split only — val/test stay one crop per frame.
 
-    Reader options: ``num_workers`` stays 0 (the cuvis SDK reads in this process; workers
+    Reader options: ``num_workers`` stays 0 (the CUVIS.SDK reads in this process; workers
     cannot use it on the GPU), ``max_open_sessions`` recordings stay open per loader (each
     holds about 0.3 to 0.6 GB of GPU memory, and every loader keeps its own; 3 fits an 8 GB GPU),
     ``read_ahead`` frames are read ahead of the model step (the train loader ignores it when

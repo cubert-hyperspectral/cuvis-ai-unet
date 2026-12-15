@@ -114,12 +114,12 @@ rely on:
 |---|---|---|
 | `cuvis-ai-augment` (not on PyPI) | `AugmentationCompose` + the crop transform in training | install from git; the examples ship a git-tag manifest |
 | cuvis-ai 0.21.0 or later | `Standardize` fits the champion's z-score statistics on train frames (`--normalizer zscore`, the notebooks) | the `notebooks` extra floors it |
-| Cuvis C++ SDK + `cuvis-ai-dataloader[cu3s]` | reading the `.cu3s` recordings (the examples and notebooks read them directly) | `uv sync --extra notebooks` + a machine-matched `cuvis` pin (documented in the notebooks) |
+| CUVIS.SDK + `cuvis-ai-dataloader[cu3s]` | reading the `.cu3s` recordings (the examples and notebooks read them directly) | `uv sync --extra notebooks` + a machine-matched `cuvis` pin (documented in the notebooks) |
 
 ## Known limitations
 
 - **Data loading dominates end-to-end inference.** Reading one 1000 x 1080 x 61 frame from its
-  `.cu3s` recording takes about 0.16 s on an RTX 4090 (Cuvis SDK 3.6.1 on the GPU, every recording
+  `.cu3s` recording takes about 0.16 s on an RTX 4090 (CUVIS.SDK 3.6.1 on the GPU, every recording
   kept open) vs ~46 ms of 2D compute (tile_batch 16, float16 tiles; see `tile_batch` above). In a
   DataLoader pass `read_ahead` overlaps the read with the model step.
 - Deep supervision is not implemented (multiple resolution heads complicate the output-port
