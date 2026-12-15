@@ -39,9 +39,6 @@ dependencies = [
   "cuvis-ai-core>=0.19.2",
   "cuvis-ai-schemas>=0.8.0",
   "torch>=2.4",
-  # SegMetrics pools its metrics with torchmetrics, which pytorch-lightning pulls in
-  # anyway; 1.8.0 is the first release whose segmentation DiceScore takes aggregation_level.
-  "torchmetrics>=1.8.0",
   # torchvision is declared directly so the cuda-group cu128 source pin below keeps the
   # torch/torchvision pair same-build in this checkout; composed child environments receive
   # the host-mirrored build (cuvis-ai-core >= 0.12.1).
@@ -66,7 +63,10 @@ dev = [
   # ExportedSpan round trip through cuvis-ai[onnx]; onnxscript/onnxruntime stay optional
   # at runtime (tests skip without them) but are pinned here so CI exercises both paths.
   "cuvis-ai-core[onnx]>=0.19.2",
-  "cuvis-ai[onnx]>=0.20.2",
+  # cuvis-ai 0.24.0 ships the five segmentation nodes this plugin had up to 0.6.0 as built-ins
+  # (DiceLoss, CrossEntropyLoss, OHEMCrossEntropyLoss, SegMetrics, SegmentationAnomalyScore); the
+  # tests build DynUNet pipelines with them and migrate pipelines saved with 0.6.0.
+  "cuvis-ai[onnx]>=0.24.0",
 ]
 # Runtime deps for the lentils tutorial notebooks / HF end-to-end path: `uv sync --extra notebooks`.
 # `cuvis-ai-dataloader[cu3s]` pulls the `cuvis` SDK binding transitively, but its version must match
@@ -80,9 +80,10 @@ notebooks = [
   # reopening every val recording, which with the Cuvis SDK on the GPU ran an 8 GB card out of
   # memory.
   "cuvis-ai-core>=0.19.3",
-  # Standardize with fitted statistics (the champion z-score) ships in cuvis-ai 0.21.0, which
-  # removed ZScoreNormalizer; the notebooks also wire CU3SDataNode and the TensorBoard monitor.
-  "cuvis-ai>=0.21.0",
+  # The notebooks wire Standardize with fitted statistics (cuvis-ai 0.21.0, which removed
+  # ZScoreNormalizer), CU3SDataNode, the TensorBoard monitor and the built-in DiceLoss,
+  # CrossEntropyLoss and SegMetrics, which ship in cuvis-ai 0.24.0.
+  "cuvis-ai>=0.24.0",
   # cuvis-ai-augment (AugmentationCompose) is git-tag-released, not on PyPI, so it cannot live in
   # this extra: install it alongside, e.g.
   #   pip install "cuvis-ai-augment @ git+https://github.com/cubert-hyperspectral/cuvis-ai-augment.git@v0.5.0"

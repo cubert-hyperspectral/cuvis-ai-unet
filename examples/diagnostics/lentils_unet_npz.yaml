@@ -3,8 +3,9 @@ metadata:
   description: DynUNet binary segmentation, cu3s_multi loader into the builtin CU3SDataNode and DynUNet
   author: Anish Raj
 
-# Only our plugin needs a manifest; CU3SDataNode is a built-in cuvis-ai node.
+# cuvis_ai_builtin provides CU3SDataNode and the two losses, unet provides DynUNet.
 plugins:
+- cuvis_ai_builtin
 - unet
 
 nodes:
@@ -23,12 +24,12 @@ nodes:
     features: [16, 32, 64]
 
 - name: DiceLoss
-  class_name: cuvis_ai_unet.node.losses.DiceLoss
+  class_name: cuvis_ai.node.losses.DiceLoss
   hparams:
     weight: 1.0
 
 - name: CrossEntropyLoss
-  class_name: cuvis_ai_unet.node.losses.CrossEntropyLoss
+  class_name: cuvis_ai.node.losses.CrossEntropyLoss
   hparams:
     weight: 1.0
 

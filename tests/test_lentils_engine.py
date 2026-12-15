@@ -77,3 +77,24 @@ def test_evaluate_runs_either_normalizer(eng, monkeypatch, norm_cls):
     assert metrics["frames"] == 2 and metrics["object_frames"] == 1
     assert metrics["fg_iou"] == pytest.approx(1.0)
     assert metrics["fg_dice"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(("num_classes", "expected"), [(2, None), (8, 8)])
+def test_build_graph_gives_seg_metrics_num_classes_above_two_classes(
+    eng, tmp_path, num_classes, expected
+):
+    """An 8-class head reports per-class IoU; a 2-class head on category ids keeps None."""
+    pytest.importorskip("cuvis_ai_augment")
+    from cuvis_ai.node.segmentation_metrics import SegMetrics
+
+    pipe = eng.build_graph(
+        in_channels=4,
+        num_classes=num_classes,
+        features=(8, 16),
+        patch=16,
+        with_metrics=True,
+        tb_dir=str(tmp_path),
+    )
+    (seg,) = [node for node in pipe.nodes() if node.name == "SegMetrics"]
+    assert isinstance(seg, SegMetrics)
+    assert seg.num_classes == expected

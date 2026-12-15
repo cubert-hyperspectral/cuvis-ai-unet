@@ -108,11 +108,11 @@ def build_graph(
     stays upstream of the crop and sees whole frames.
     """
     from cuvis_ai.node.data import CU3SDataNode
+    from cuvis_ai.node.losses import CrossEntropyLoss, DiceLoss
     from cuvis_ai.node.pretreatments.standardize import Standardize
     from cuvis_ai_augment.node.compose import AugmentationCompose
 
     from cuvis_ai_unet.node.dynunet import DynUNet
-    from cuvis_ai_unet.node.losses import CrossEntropyLoss, DiceLoss
 
     norm_kwargs: dict[str, Any]
     if normalizer in ("zscore", "zscore-perband"):
@@ -176,15 +176,17 @@ def build_graph(
         (augment.outputs.mask, ce.inputs.targets),
     ]
     if with_metrics:
-        # SegMetrics computes fg-IoU/Dice at VAL/TEST (no builtin seg-metric node exists);
+        # SegMetrics (a cuvis-ai built-in) computes fg-IoU/Dice at VAL/TEST;
         # TensorBoardMonitorNode is the ecosystem sink that streams them to TensorBoard.
         # Both are wired INTO the graph here so validation actually logs metric curves;
         # train(...) passes metric_nodes=[SegMetrics], monitors=[TensorBoard] to the trainer.
+        # With more than two classes it also reports the IoU of every class; on a two-class
+        # head num_classes stays unset, so the category-id mask scores as any object (id >= 1)
+        # against the background.
         from cuvis_ai.node.monitor import TensorBoardMonitorNode
+        from cuvis_ai.node.segmentation_metrics import SegMetrics
 
-        from cuvis_ai_unet.node.seg_metrics import SegMetrics
-
-        seg = SegMetrics(name="SegMetrics")
+        seg = SegMetrics(name="SegMetrics", num_classes=num_classes if num_classes > 2 else None)
         tb = TensorBoardMonitorNode(
             name="TensorBoard",
             output_dir=tb_dir or "runs/tensorboard",

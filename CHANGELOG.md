@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The `dev` extra floors `cuvis-ai[onnx]>=0.24.0` and the `notebooks` extra `cuvis-ai>=0.24.0`, the first release with the five built-ins named under Removed. The lock moves cuvis-ai 0.21.0 to 0.24.0, cuvis-ai-core 0.19.3 to 0.21.2 and cuvis-ai-schemas 0.14.4 to 0.15.1, and huggingface-hub 1.23.0 to 2.7.0 and transformers 5.17.0 to 5.27.1 (cuvis-ai 0.24.0 asks for huggingface-hub 1.33.0 or later), plus the packages they pull along.
+- `examples/lentils/_engine.py`, both lentils notebooks and the diagnostics smokes (`smoke_tiled_inference.py`, `smoke_train_infer.py`, `lentils_unet_binary.yaml`, `lentils_unet_npz.yaml`) build cuvis-ai's built-in `DiceLoss`, `CrossEntropyLoss` and `SegMetrics`; the notebooks' Colab install asks for `cuvis-ai>=0.24.0`. `build_graph(with_metrics=True)` gives `SegMetrics` `num_classes` on a head of more than two classes, so an 8-class run reports the IoU of every class; a two-class head on category ids keeps `num_classes=None` and scores any object against the background. The two adaclip diagnostics configs keep unet's class paths: they reproduce the July numbers, need cuvis-ai 0.20.x and now also cuvis-ai-unet 0.6.0, as their README says.
+- `plugins.yaml` lists `DynUNet` only and is regenerated with cuvis-ai-core's `emit_metadata`, which adds `DynUNet`'s `hparams:` block and the `onnx` tag it has carried since 0.5.0.
+
+### Removed
+
+- The five segmentation plugin copies and their helpers: `DiceLoss`, `CrossEntropyLoss` and `OHEMCrossEntropyLoss` (`cuvis_ai_unet.node.losses`), `SegMetrics` (`cuvis_ai_unet.node.seg_metrics`), `SegmentationAnomalyScore` (`cuvis_ai_unet.node.scoring`) and `cuvis_ai_unet.functional`. cuvis-ai 0.24.0 ships them as built-ins with the same hparams and ports: `cuvis_ai.node.losses.DiceLoss`, `cuvis_ai.node.losses.CrossEntropyLoss`, `cuvis_ai.node.losses.OHEMCrossEntropyLoss`, `cuvis_ai.node.segmentation_metrics.SegMetrics` and `cuvis_ai.node.conversion.SegmentationAnomalyScore`. A pipeline saved with 0.6.0 or earlier that names one of them loads after `migrate-plugin-nodes <pipeline>.yaml --out-dir <dir>` (cuvis-ai 0.24.0), which rewrites the class paths, adds `cuvis_ai_builtin` to `plugins:` and keeps the hparams; DynUNet's weights load as before. On the inputs the lentils runs use the numbers stay the same, with these differences, each printed as a note by `migrate-plugin-nodes`:
+  - `SegmentationAnomalyScore` clamps its score to 1, where the unet node's float32 score could land just above 1. At a `top_frac` other than the default 0.001 the frame score can average one pixel fewer (5 pixels at `top_frac` 0.8: the built-in averages the top 4, the unet node averaged 5), so frame thresholds set at such a fraction need a recheck.
+  - `DiceLoss` on more than two classes raises on an id outside 0 to K-1, where the unet node clamped it into range. On one logit every id other than 0 and `ignore_index` is the object, where the unet node took id 1 only. On one or two logits `ignore_index=1` makes every object id void, where the unet node voided id 1 only. Its `ignore_index` defaults to -100, where the unet node defaulted to None; on a mask without -100 the loss is the same.
+  - `CrossEntropyLoss`, `OHEMCrossEntropyLoss` and `SegMetrics` refuse a single-logit head (`[B, H, W, 1]`), where the unet nodes logged zeros.
+- `torchmetrics` as a dependency: only `SegMetrics` used it, and pytorch-lightning still installs it.
+
 ### Fixed
 
 - `DynUNet` returns float32 logits under mixed precision. Under the trainer's `16-mixed` or `bf16-mixed` autocast the direct (untiled) path returned the network's half-precision logits, and the pipeline's runtime check against the float32 `logits` port stopped training at the first batch. Both paths now cast the logits to float32; the tiled path already returned float32 from cuvis-ai-core's `sliding_window_inference`. The lentils runs train in `32-true` and were not affected.

@@ -2,8 +2,8 @@
 
 [![CI](https://github.com/cubert-hyperspectral/cuvis-ai-unet/actions/workflows/ci.yml/badge.svg)](https://github.com/cubert-hyperspectral/cuvis-ai-unet/actions/workflows/ci.yml)
 
-Configurable U-Net (`DynUNet`) nodes for the [cuvis-ai](https://docs.cuvis.ai/) hyperspectral
-pipeline framework, plus segmentation loss nodes.
+Configurable U-Net (`DynUNet`) node for the [cuvis-ai](https://docs.cuvis.ai/) hyperspectral
+pipeline framework.
 
 The `DynUNet` node reimplements the dynamic-topology U-Net design of MONAI's DynUNet — network
 depth and downsampling are driven by per-stage kernel/stride lists — in standalone PyTorch, with
@@ -16,13 +16,20 @@ modes select how the spectral axis is treated:
 | `2p5d`   | `[B, C, D, H, W]` | factorised (2+1)D: spatial `(1,k,k)` then spectral `(k,1,1)` | spectral-spatial, cheaper than 3D |
 | `3d`     | `[B, C, D, H, W]` | full `Conv3d` over `(D,H,W)` | full volumetric spectral-spatial |
 
-Segmentation losses (`DiceLoss`, `CrossEntropyLoss`) support binary and multiclass targets.
-They are planned to migrate into cuvis-ai's builtin loss library; the copies here will be removed
-in a later minor release once that lands.
+The segmentation losses, the metric and the anomaly score that go with it are cuvis-ai built-ins
+(cuvis-ai 0.24.0 or later): `DiceLoss`, `CrossEntropyLoss` and `OHEMCrossEntropyLoss` in
+`cuvis_ai.node.losses`, `SegMetrics` in `cuvis_ai.node.segmentation_metrics` and
+`SegmentationAnomalyScore` in `cuvis_ai.node.conversion`. This plugin shipped its own copies of the
+five up to 0.6.0. A pipeline saved with one of those copies loads after cuvis-ai's
+`migrate-plugin-nodes <pipeline>.yaml --out-dir <dir>`, which rewrites the class paths, adds
+`cuvis_ai_builtin` to the pipeline's `plugins:` and prints a note for each node whose numbers can
+change (see the 0.7.0 entry of [CHANGELOG.md](CHANGELOG.md)).
 
 ## Installation
 
-The package depends on `cuvis-ai-core`, `cuvis-ai-schemas`, `torch`, `torchvision` and `torchmetrics`.
+The package depends on `cuvis-ai-core`, `cuvis-ai-schemas`, `torch` and `torchvision`. A pipeline
+that trains or scores DynUNet with the built-in losses, `SegMetrics` or `SegmentationAnomalyScore`
+also needs `cuvis-ai>=0.24.0`.
 
 ```bash
 # from a released tag
@@ -44,11 +51,6 @@ package_name: cuvis-ai-unet
 path: "."
 capabilities:
   - class_name: cuvis_ai_unet.node.dynunet.DynUNet
-  - class_name: cuvis_ai_unet.node.losses.DiceLoss
-  - class_name: cuvis_ai_unet.node.losses.CrossEntropyLoss
-  - class_name: cuvis_ai_unet.node.losses.OHEMCrossEntropyLoss
-  - class_name: cuvis_ai_unet.node.seg_metrics.SegMetrics
-  - class_name: cuvis_ai_unet.node.scoring.SegmentationAnomalyScore
 ```
 
 Git-tag form (frozen, reproducible install):
@@ -60,11 +62,6 @@ repo: "https://github.com/cubert-hyperspectral/cuvis-ai-unet.git"
 tag: "v0.6.0"
 capabilities:
   - class_name: cuvis_ai_unet.node.dynunet.DynUNet
-  - class_name: cuvis_ai_unet.node.losses.DiceLoss
-  - class_name: cuvis_ai_unet.node.losses.CrossEntropyLoss
-  - class_name: cuvis_ai_unet.node.losses.OHEMCrossEntropyLoss
-  - class_name: cuvis_ai_unet.node.seg_metrics.SegMetrics
-  - class_name: cuvis_ai_unet.node.scoring.SegmentationAnomalyScore
 ```
 
 The repo root ships the local-path manifest as [plugins.yaml](plugins.yaml).
