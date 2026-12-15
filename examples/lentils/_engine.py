@@ -107,6 +107,10 @@ def build_graph(
     the optimizer step then sees ``batch_size * crops_per_frame`` crops. The normalizer
     stays upstream of the crop and sees whole frames.
     """
+    if int(num_classes) < 2:
+        # The built-in CrossEntropyLoss and SegMetrics refuse a single-logit head; a binary
+        # head here is two classes (background and object).
+        raise ValueError(f"num_classes must be >= 2 (a binary head is 2), got {num_classes!r}")
     from cuvis_ai.node.data import CU3SDataNode
     from cuvis_ai.node.losses import CrossEntropyLoss, DiceLoss
     from cuvis_ai.node.pretreatments.standardize import Standardize

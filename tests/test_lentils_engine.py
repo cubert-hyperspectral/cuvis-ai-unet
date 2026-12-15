@@ -98,3 +98,10 @@ def test_build_graph_gives_seg_metrics_num_classes_above_two_classes(
     (seg,) = [node for node in pipe.nodes() if node.name == "SegMetrics"]
     assert isinstance(seg, SegMetrics)
     assert seg.num_classes == expected
+
+
+@pytest.mark.parametrize("num_classes", [0, 1])
+def test_build_graph_refuses_fewer_than_two_classes(eng, num_classes):
+    """Cross-entropy and SegMetrics need two or more classes, so a single-logit head stops at build."""
+    with pytest.raises(ValueError, match="num_classes must be >= 2"):
+        eng.build_graph(in_channels=4, num_classes=num_classes, features=(8, 16), patch=16)
