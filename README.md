@@ -20,10 +20,11 @@ The segmentation losses, the metric and the anomaly score that go with it are cu
 (cuvis-ai 0.24.0 or later): `DiceLoss`, `CrossEntropyLoss` and `OHEMCrossEntropyLoss` in
 `cuvis_ai.node.losses`, `SegMetrics` in `cuvis_ai.node.segmentation_metrics` and
 `SegmentationAnomalyScore` in `cuvis_ai.node.conversion`. This plugin shipped its own copies of the
-five up to 0.6.0. A pipeline saved with one of those copies loads after cuvis-ai's
+five up to 0.6.0. A pipeline saved with one of those copies stops with `No module named
+'cuvis_ai_unet.node.losses'` (or `seg_metrics`, `scoring`) and loads after cuvis-ai's
 `migrate-plugin-nodes <pipeline>.yaml --out-dir <dir>`, which rewrites the class paths, adds
 `cuvis_ai_builtin` to the pipeline's `plugins:` and prints a note for each node whose numbers can
-change (see the 0.7.0 entry of [CHANGELOG.md](CHANGELOG.md)).
+change (see the entry that removes them in [CHANGELOG.md](CHANGELOG.md)).
 
 ## Installation
 
@@ -53,7 +54,8 @@ capabilities:
   - class_name: cuvis_ai_unet.node.dynunet.DynUNet
 ```
 
-Git-tag form (frozen, reproducible install):
+Git-tag form (frozen, reproducible install). v0.6.0 is the last tag that ships the five
+segmentation copies; a manifest for a later tag lists `DynUNet` only:
 
 ```yaml
 name: unet
@@ -118,7 +120,7 @@ rely on:
 | requirement | why | status |
 |---|---|---|
 | `cuvis-ai-augment` (not on PyPI) | `AugmentationCompose` + the crop transform in training | install from git; the examples ship a git-tag manifest |
-| cuvis-ai 0.21.0 or later | `Standardize` fits the champion's z-score statistics on train frames (`--normalizer zscore`, the notebooks) | the `notebooks` extra floors it |
+| cuvis-ai 0.24.0 or later | the built-in `DiceLoss`, `CrossEntropyLoss` and `SegMetrics`; `Standardize` fits the champion's z-score statistics on train frames (`--normalizer zscore`, the notebooks) | the `notebooks` extra floors it |
 | CUVIS.SDK + `cuvis-ai-dataloader[cu3s]` | reading the `.cu3s` recordings (the examples and notebooks read them directly) | `uv sync --extra notebooks` + a machine-matched `cuvis` pin (documented in the notebooks) |
 
 ## Known limitations

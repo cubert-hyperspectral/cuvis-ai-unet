@@ -1,7 +1,7 @@
 [project]
 name = "cuvis-ai-unet"
 dynamic = ["version"]
-description = "Configurable U-Net (DynUNet) nodes for cuvis-ai: 2D, factorised 2.5D, and 3D hyperspectral segmentation, plus Dice and cross-entropy losses."
+description = "Configurable U-Net (DynUNet) node for cuvis-ai: 2D, factorised 2.5D, and 3D hyperspectral segmentation."
 requires-python = ">=3.11,<3.14"
 authors = [
   { name = "Anish Raj", email = "raj@cubert-gmbh.de" },
@@ -36,8 +36,8 @@ classifiers = [
 ]
 
 dependencies = [
-  "cuvis-ai-core>=0.19.2",
-  "cuvis-ai-schemas>=0.8.0",
+  "cuvis-ai-core>=0.21.0",
+  "cuvis-ai-schemas>=0.15.0",
   "torch>=2.4",
   # torchvision is declared directly so the cuda-group cu128 source pin below keeps the
   # torch/torchvision pair same-build in this checkout; composed child environments receive

@@ -200,7 +200,7 @@ def test_pipeline_saved_with_the_unet_copies_loads_after_migrate_plugin_nodes(tm
     from cuvis_ai_core.utils.plugin_resolver import resolve_pipeline_plugins
     from cuvis_ai_schemas.enums import ExecutionStage
     from cuvis_ai_schemas.pipeline.config import PipelineConfig
-    from scripts.migrate_plugin_nodes import Report, migrate_doc
+    from scripts.migrate_plugin_nodes import migrate_file
 
     pipe = _segmentation_pipeline()
     pipe.save_to_file(str(tmp_path / "p.yaml"), save_weights=True)
@@ -208,30 +208,31 @@ def test_pipeline_saved_with_the_unet_copies_loads_after_migrate_plugin_nodes(tm
     for node in doc["nodes"]:  # the document as cuvis-ai-unet 0.6.0 wrote it
         node["class_name"] = UNET_060_PATHS.get(node["name"], node["class_name"])
     doc["plugins"] = ["unet"]
+    saved_060 = tmp_path / "saved_060"
+    saved_060.mkdir()
+    (saved_060 / "p.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    shutil.copy(tmp_path / "p.pt", saved_060 / "p.pt")
 
-    report = Report(yaml_path=tmp_path / "p.yaml")
-    migrated, _ = migrate_doc(doc, None, report)
+    # The plugins directory the migrated pipeline loads from; this manifest lists DynUNet only.
+    plugins_dir = tmp_path / "plugins"
+    plugins_dir.mkdir()
+    shutil.copy(MANIFEST, plugins_dir / "unet.yaml")
+    shutil.copy(_builtin_manifest(), plugins_dir / "cuvis_ai_builtin.yaml")
+
+    # What `migrate-plugin-nodes saved_060/p.yaml --out-dir migrated` runs: the yaml and its .pt.
+    report = migrate_file(saved_060 / "p.yaml", tmp_path / "migrated", plugins_dir)
 
     assert set(report.renamed) == set(BUILTIN_PATHS)
+    migrated = yaml.safe_load((tmp_path / "migrated" / "p.yaml").read_text(encoding="utf-8"))
     assert migrated["plugins"] == ["cuvis_ai_builtin", "unet"]
     by_name = {node["name"]: node for node in migrated["nodes"]}
     for name, path in BUILTIN_PATHS.items():
         assert by_name[name]["class_name"] == path
         assert by_name[name]["hparams"] == HPARAMS[name], name
-
-    # The migrated plugins list covers every class against this manifest, which lists DynUNet
-    # only.
-    plugins_dir = tmp_path / "plugins"
-    plugins_dir.mkdir()
-    shutil.copy(MANIFEST, plugins_dir / "unet.yaml")
-    shutil.copy(_builtin_manifest(), plugins_dir / "cuvis_ai_builtin.yaml")
     resolved = resolve_pipeline_plugins(PipelineConfig.from_dict(migrated), [plugins_dir])
     assert set(resolved) == {"cuvis_ai_builtin", "unet"}
 
-    (tmp_path / "migrated.yaml").write_text(
-        yaml.safe_dump(migrated, sort_keys=False), encoding="utf-8"
-    )
-    restored = _load(tmp_path / "migrated.yaml", tmp_path / "p.pt")
+    restored = _load(tmp_path / "migrated" / "p.yaml", tmp_path / "migrated" / "p.pt")
 
     _assert_builtins_with_their_hparams(restored)
     batch = _batch()
