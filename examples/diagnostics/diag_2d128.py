@@ -57,7 +57,8 @@ EPOCHS, NW, BATCH = args.epochs, args.num_workers, args.batch
 
 def fg_stats(logits_bhwc):
     """(argmax-fg count, max fg-prob, fg-prob map [H,W]) for one frame's BHWC logits."""
-    p = F.softmax(logits_bhwc.float(), dim=-1)[0, ..., 1]
+    # fg prob: every class but the background, summed and clamped as the built-in score
+    p = F.softmax(logits_bhwc.float(), dim=-1)[0, ..., 1:].sum(-1).clamp(max=1.0)
     a = logits_bhwc.argmax(-1)[0]
     return int((a >= 1).sum()), float(p.max()), p
 

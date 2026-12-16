@@ -129,7 +129,8 @@ def main() -> None:
             cube = eng._as_tensor(frame["cube"]).float().unsqueeze(0).to(device)
             normed = norm.forward(data=cube)["normalized"]
             logits = net.forward(normed, context=infer)["logits"][0]  # [H,W,K]
-            prob = torch.softmax(logits.float(), dim=-1)[..., 1]  # fg prob [H,W]
+            # fg prob [H,W]: every class but the background, summed and clamped as the built-in score
+            prob = torch.softmax(logits.float(), dim=-1)[..., 1:].sum(-1).clamp(max=1.0)
             pred = logits.argmax(-1) >= 1
             # image-level scores + label
             maxprob.append(float(prob.max()))

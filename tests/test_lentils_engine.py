@@ -79,6 +79,36 @@ def test_evaluate_runs_either_normalizer(eng, monkeypatch, norm_cls):
     assert metrics["fg_dice"] == pytest.approx(1.0)
 
 
+class _ThreeClassNet(_Net):
+    """Three-class logits: band 0 drives class 2 (and against the background), band 1 class 1."""
+
+    def forward(self, cube, context):
+        fg, c1 = cube[..., :1], cube[..., 1:2]
+        return {"logits": torch.cat([-fg, c1, fg], dim=-1)}
+
+
+def test_evaluate_frame_score_counts_every_object_class(eng, monkeypatch):
+    """A frame whose only object is class 2 outranks a clean frame on the max-probability score."""
+    obj = torch.full((4, 4, 3), -1.0)
+    obj[..., 1] = -5.0
+    obj[:2, :2, 0] = 1.0
+    obj_mask = torch.zeros(4, 4, dtype=torch.int64)
+    obj_mask[:2, :2] = 2
+    clean = torch.full((4, 4, 3), -1.0)
+    clean[..., 1] = -5.0
+    clean[0, 0, 1] = 0.5  # leans to class 1 at one pixel, background still wins there
+    frames = [{"cube": obj, "mask": obj_mask}, {"cube": clean, "mask": obj_mask * 0}]
+    monkeypatch.setattr(eng, "split_dataset", lambda *args, **kwargs: frames)
+    pipeline = _Pipeline(_Standardize("Norm"))
+    pipeline.nodes[1] = _ThreeClassNet()
+
+    metrics = eng.evaluate(pipeline, "universe.csv", "splits.json")
+
+    assert metrics["fg_iou"] == pytest.approx(1.0)
+    assert metrics["image_auroc_area"] == pytest.approx(1.0)
+    assert metrics["image_auroc_maxprob"] == pytest.approx(1.0)
+
+
 @pytest.mark.parametrize(("num_classes", "expected"), [(2, None), (8, 8)])
 def test_build_graph_gives_seg_metrics_num_classes_above_two_classes(
     eng, tmp_path, num_classes, expected
