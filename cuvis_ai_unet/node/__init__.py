@@ -1,1 +1,1 @@
-"""cuvis-ai node wrappers: the DynUNet segmentation node and its loss nodes."""
+"""cuvis-ai node wrapper: the DynUNet segmentation node."""

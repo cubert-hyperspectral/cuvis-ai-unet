@@ -3,7 +3,9 @@ metadata:
   description: DynUNet binary foreground segmentation on lentils
   author: Anish Raj
 
+# cuvis_ai_builtin provides the two losses, unet provides DynUNet.
 plugins:
+- cuvis_ai_builtin
 - unet
 
 nodes:
@@ -16,12 +18,12 @@ nodes:
     features: [16, 32, 64]
 
 - name: DiceLoss
-  class_name: cuvis_ai_unet.node.losses.DiceLoss
+  class_name: cuvis_ai.node.losses.DiceLoss
   hparams:
     weight: 1.0
 
 - name: CrossEntropyLoss
-  class_name: cuvis_ai_unet.node.losses.CrossEntropyLoss
+  class_name: cuvis_ai.node.losses.CrossEntropyLoss
   hparams:
     weight: 1.0
 

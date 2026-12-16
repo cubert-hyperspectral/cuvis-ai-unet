@@ -1,8 +1,8 @@
 """Direct-node train + inference smoke for the DynUNet segmentation node on lentils.
 
-Trains the plugin's DynUNet node with Dice + cross-entropy on foreground-biased
-lentils patches and runs inference — using the plugin's real node/loss forward
-paths plus a plain optimizer (no GradientTrainer). Proves the U-Net learns to
+Trains the plugin's DynUNet node with cuvis-ai's built-in Dice and cross-entropy losses on
+foreground-biased lentils patches and runs inference, through the real node and loss forward
+paths and a plain optimizer (no GradientTrainer). Proves the U-Net learns to
 segment lentils foreign objects end to end. Reports loss trajectory + validation
 foreground IoU and saves an overlay PNG.
 
@@ -19,6 +19,7 @@ import sys
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cuvis_ai.node.losses import CrossEntropyLoss, DiceLoss  # noqa: E402
 from lentils_datamodule import (  # noqa: E402
     LentilsPatchDataset,
     labeled_frames,
@@ -27,7 +28,6 @@ from lentils_datamodule import (  # noqa: E402
 )
 
 from cuvis_ai_unet.node.dynunet import DynUNet  # noqa: E402
-from cuvis_ai_unet.node.losses import CrossEntropyLoss, DiceLoss  # noqa: E402
 
 
 def foreground_iou(pred: torch.Tensor, target: torch.Tensor) -> float:

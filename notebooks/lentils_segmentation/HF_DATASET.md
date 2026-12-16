@@ -22,7 +22,7 @@ Both notebooks fetch the dataset **inline** (section 1 of `01_train.ipynb`) with
 folder is already on disk (`HF_TOKEN` recommended: anonymous downloads are rate-limited).
 
 Nothing is converted. cuvis-ai-dataloader's `MultiCu3sDataModule` (`cu3s_multi`, requires the
-**Cuvis C++ SDK** + `cuvis-ai-dataloader[cu3s,coco]`) reads every frame straight from its cu3s
+**CUVIS.SDK** + `cuvis-ai-dataloader[cu3s,coco]`) reads every frame straight from its cu3s
 recording, given the two files the dataset ships: **`universe.csv`** (one row per frame: recording,
 index, COCO file) and **`splits/adaclip.json`** (a core `DataSplitConfig` of file-index selectors).
 Each frame carries `cube [H,W,61]`, `wavelengths [61]` and `mask [H,W] int32` with the COCO

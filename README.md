@@ -2,8 +2,8 @@
 
 [![CI](https://github.com/cubert-hyperspectral/cuvis-ai-unet/actions/workflows/ci.yml/badge.svg)](https://github.com/cubert-hyperspectral/cuvis-ai-unet/actions/workflows/ci.yml)
 
-Configurable U-Net (`DynUNet`) nodes for the [cuvis-ai](https://docs.cuvis.ai/) hyperspectral
-pipeline framework, plus segmentation loss nodes.
+Configurable U-Net (`DynUNet`) node for the [cuvis-ai](https://docs.cuvis.ai/) hyperspectral
+pipeline framework.
 
 The `DynUNet` node reimplements the dynamic-topology U-Net design of MONAI's DynUNet — network
 depth and downsampling are driven by per-stage kernel/stride lists — in standalone PyTorch, with
@@ -16,13 +16,21 @@ modes select how the spectral axis is treated:
 | `2p5d`   | `[B, C, D, H, W]` | factorised (2+1)D: spatial `(1,k,k)` then spectral `(k,1,1)` | spectral-spatial, cheaper than 3D |
 | `3d`     | `[B, C, D, H, W]` | full `Conv3d` over `(D,H,W)` | full volumetric spectral-spatial |
 
-Segmentation losses (`DiceLoss`, `CrossEntropyLoss`) support binary and multiclass targets.
-They are planned to migrate into cuvis-ai's builtin loss library; the copies here will be removed
-in a later minor release once that lands.
+The segmentation losses, the metric and the anomaly score that go with it are cuvis-ai built-ins
+(cuvis-ai 0.24.0 or later): `DiceLoss`, `CrossEntropyLoss` and `OHEMCrossEntropyLoss` in
+`cuvis_ai.node.losses`, `SegMetrics` in `cuvis_ai.node.segmentation_metrics` and
+`SegmentationAnomalyScore` in `cuvis_ai.node.conversion`. This plugin shipped its own copies of the
+five up to 0.6.0. A pipeline saved with one of those copies stops with `No module named
+'cuvis_ai_unet.node.losses'` (or `seg_metrics`, `scoring`) and loads after cuvis-ai's
+`migrate-plugin-nodes <pipeline>.yaml --out-dir <dir>`, which rewrites the class paths, adds
+`cuvis_ai_builtin` to the pipeline's `plugins:` and prints a note for each node whose numbers can
+change (see the entry that removes them in [CHANGELOG.md](CHANGELOG.md)).
 
 ## Installation
 
-The package depends on `cuvis-ai-core`, `cuvis-ai-schemas`, `torch`, `torchvision` and `torchmetrics`.
+The package depends on `cuvis-ai-core`, `cuvis-ai-schemas`, `torch` and `torchvision`. A pipeline
+that trains or scores DynUNet with the built-in losses, `SegMetrics` or `SegmentationAnomalyScore`
+also needs `cuvis-ai>=0.24.0`.
 
 ```bash
 # from a released tag
@@ -44,14 +52,10 @@ package_name: cuvis-ai-unet
 path: "."
 capabilities:
   - class_name: cuvis_ai_unet.node.dynunet.DynUNet
-  - class_name: cuvis_ai_unet.node.losses.DiceLoss
-  - class_name: cuvis_ai_unet.node.losses.CrossEntropyLoss
-  - class_name: cuvis_ai_unet.node.losses.OHEMCrossEntropyLoss
-  - class_name: cuvis_ai_unet.node.seg_metrics.SegMetrics
-  - class_name: cuvis_ai_unet.node.scoring.SegmentationAnomalyScore
 ```
 
-Git-tag form (frozen, reproducible install):
+Git-tag form (frozen, reproducible install). v0.6.0 is the last tag that ships the five
+segmentation copies; a manifest for a later tag lists `DynUNet` only:
 
 ```yaml
 name: unet
@@ -116,13 +120,13 @@ rely on:
 | requirement | why | status |
 |---|---|---|
 | `cuvis-ai-augment` (not on PyPI) | `AugmentationCompose` + the crop transform in training | install from git; the examples ship a git-tag manifest |
-| cuvis-ai 0.21.0 or later | `Standardize` fits the champion's z-score statistics on train frames (`--normalizer zscore`, the notebooks) | the `notebooks` extra floors it |
-| Cuvis C++ SDK + `cuvis-ai-dataloader[cu3s]` | reading the `.cu3s` recordings (the examples and notebooks read them directly) | `uv sync --extra notebooks` + a machine-matched `cuvis` pin (documented in the notebooks) |
+| cuvis-ai 0.24.0 or later | the built-in `DiceLoss`, `CrossEntropyLoss` and `SegMetrics`; `Standardize` fits the champion's z-score statistics on train frames (`--normalizer zscore`, the notebooks) | the `notebooks` extra floors it |
+| CUVIS.SDK + `cuvis-ai-dataloader[cu3s]` | reading the `.cu3s` recordings (the examples and notebooks read them directly) | `uv sync --extra notebooks` + a machine-matched `cuvis` pin (documented in the notebooks) |
 
 ## Known limitations
 
 - **Data loading dominates end-to-end inference.** Reading one 1000 x 1080 x 61 frame from its
-  `.cu3s` recording takes about 0.16 s on an RTX 4090 (Cuvis SDK 3.6.1 on the GPU, every recording
+  `.cu3s` recording takes about 0.16 s on an RTX 4090 (CUVIS.SDK 3.6.1 on the GPU, every recording
   kept open) vs ~46 ms of 2D compute (tile_batch 16, float16 tiles; see `tile_batch` above). In a
   DataLoader pass `read_ahead` overlaps the read with the model step.
 - Deep supervision is not implemented (multiple resolution heads complicate the output-port
@@ -133,7 +137,6 @@ rely on:
 - `cuvis_ai_unet/blocks.py` — mode-aware convolution building blocks.
 - `cuvis_ai_unet/net.py` — the pure-PyTorch U-Net module.
 - `cuvis_ai_unet/node/dynunet.py` — the `DynUNet` cuvis-ai node (BHWC port wrapper); sliding-window inference and boundary padding come from `cuvis_ai_core.utils.tiling`.
-- `cuvis_ai_unet/node/losses.py` — `DiceLoss` and `CrossEntropyLoss` loss nodes.
 - `cuvis_ai_unet/transforms.py` — vendored `RandomForegroundBiasedCrop` (leaves once upstream ships).
 - `examples/lentils/` — shared engine + `train.py` / `evaluate.py` / `profile_pipeline.py`.
 - `examples/diagnostics/` — development-era diagnostic scripts (kept runnable, see its README).

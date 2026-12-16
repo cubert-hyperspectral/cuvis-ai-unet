@@ -107,12 +107,16 @@ def build_graph(
     the optimizer step then sees ``batch_size * crops_per_frame`` crops. The normalizer
     stays upstream of the crop and sees whole frames.
     """
+    if int(num_classes) < 2:
+        # The built-in CrossEntropyLoss and SegMetrics refuse a single-logit head; a binary
+        # head here is two classes (background and object).
+        raise ValueError(f"num_classes must be >= 2 (a binary head is 2), got {num_classes!r}")
     from cuvis_ai.node.data import CU3SDataNode
+    from cuvis_ai.node.losses import CrossEntropyLoss, DiceLoss
     from cuvis_ai.node.pretreatments.standardize import Standardize
     from cuvis_ai_augment.node.compose import AugmentationCompose
 
     from cuvis_ai_unet.node.dynunet import DynUNet
-    from cuvis_ai_unet.node.losses import CrossEntropyLoss, DiceLoss
 
     norm_kwargs: dict[str, Any]
     if normalizer in ("zscore", "zscore-perband"):
@@ -176,15 +180,17 @@ def build_graph(
         (augment.outputs.mask, ce.inputs.targets),
     ]
     if with_metrics:
-        # SegMetrics computes fg-IoU/Dice at VAL/TEST (no builtin seg-metric node exists);
+        # SegMetrics (a cuvis-ai built-in) computes fg-IoU/Dice at VAL/TEST;
         # TensorBoardMonitorNode is the ecosystem sink that streams them to TensorBoard.
         # Both are wired INTO the graph here so validation actually logs metric curves;
         # train(...) passes metric_nodes=[SegMetrics], monitors=[TensorBoard] to the trainer.
+        # With more than two classes it also reports the IoU of every class; on a two-class
+        # head num_classes stays unset, so the category-id mask scores as any object (id >= 1)
+        # against the background.
         from cuvis_ai.node.monitor import TensorBoardMonitorNode
+        from cuvis_ai.node.segmentation_metrics import SegMetrics
 
-        from cuvis_ai_unet.node.seg_metrics import SegMetrics
-
-        seg = SegMetrics(name="SegMetrics")
+        seg = SegMetrics(name="SegMetrics", num_classes=num_classes if num_classes > 2 else None)
         tb = TensorBoardMonitorNode(
             name="TensorBoard",
             output_dir=tb_dir or "runs/tensorboard",
@@ -223,7 +229,7 @@ def make_datamodule(
     ``samples_per_frame`` (N fg-biased crops per frame per epoch) is applied by the base
     datamodule to the *train* split only — val/test stay one crop per frame.
 
-    Reader options: ``num_workers`` stays 0 (the cuvis SDK reads in this process; workers
+    Reader options: ``num_workers`` stays 0 (the CUVIS.SDK reads in this process; workers
     cannot use it on the GPU), ``max_open_sessions`` recordings stay open per loader (each
     holds about 0.3 to 0.6 GB of GPU memory, and every loader keeps its own; 3 fits an 8 GB GPU),
     ``read_ahead`` frames are read ahead of the model step (the train loader ignores it when
@@ -592,7 +598,8 @@ def evaluate(
             cube = _as_tensor(frame["cube"]).float().unsqueeze(0).to(device)
             normed = norm.forward(**{in_port: cube})[out_port]
             logits = net.forward(normed, context=infer)["logits"][0]  # [H,W,K]
-            prob = torch.softmax(logits.float(), dim=-1)[..., 1]  # fg prob [H,W]
+            # fg prob [H,W]: every class but the background, summed and clamped as the built-in score
+            prob = torch.softmax(logits.float(), dim=-1)[..., 1:].sum(-1).clamp(max=1.0)
             pred = logits.argmax(-1) >= 1
             maxprob.append(float(prob.max()))
             fgarea.append(int(pred.sum()))
