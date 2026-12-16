@@ -24,7 +24,7 @@ five up to 0.6.0. A pipeline saved with one of those copies stops with `No modul
 'cuvis_ai_unet.node.losses'` (or `seg_metrics`, `scoring`) and loads after cuvis-ai's
 `migrate-plugin-nodes <pipeline>.yaml --out-dir <dir>`, which rewrites the class paths, adds
 `cuvis_ai_builtin` to the pipeline's `plugins:` and prints a note for each node whose numbers can
-change (see the entry that removes them in [CHANGELOG.md](CHANGELOG.md)).
+change (see the 0.7.0 entry of [CHANGELOG.md](CHANGELOG.md)).
 
 ## Installation
 
@@ -34,7 +34,7 @@ also needs `cuvis-ai>=0.24.0`.
 
 ```bash
 # from a released tag
-pip install "cuvis-ai-unet @ git+https://github.com/cubert-hyperspectral/cuvis-ai-unet.git@v0.6.0"
+pip install "cuvis-ai-unet @ git+https://github.com/cubert-hyperspectral/cuvis-ai-unet.git@v0.7.0"
 
 # or editable, for development
 git clone https://github.com/cubert-hyperspectral/cuvis-ai-unet.git
@@ -54,21 +54,16 @@ capabilities:
   - class_name: cuvis_ai_unet.node.dynunet.DynUNet
 ```
 
-Git-tag form (frozen, reproducible install). v0.6.0 is the last tag that ships the five
-segmentation copies; a manifest for a later tag lists `DynUNet` only:
+Git-tag form (frozen, reproducible install). A manifest for v0.6.0 or earlier also lists the five
+segmentation copies those tags ship:
 
 ```yaml
 name: unet
 package_name: cuvis-ai-unet
 repo: "https://github.com/cubert-hyperspectral/cuvis-ai-unet.git"
-tag: "v0.6.0"
+tag: "v0.7.0"
 capabilities:
   - class_name: cuvis_ai_unet.node.dynunet.DynUNet
-  - class_name: cuvis_ai_unet.node.losses.DiceLoss
-  - class_name: cuvis_ai_unet.node.losses.CrossEntropyLoss
-  - class_name: cuvis_ai_unet.node.losses.OHEMCrossEntropyLoss
-  - class_name: cuvis_ai_unet.node.seg_metrics.SegMetrics
-  - class_name: cuvis_ai_unet.node.scoring.SegmentationAnomalyScore
 ```
 
 The repo root ships the local-path manifest as [plugins.yaml](plugins.yaml).

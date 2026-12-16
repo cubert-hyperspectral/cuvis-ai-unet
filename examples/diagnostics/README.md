@@ -32,7 +32,7 @@ running-stats z-score; the loaders hard-fail on any key mismatch).
 The adaclip configs, and the scripts that default to them, build cuvis-ai's `ZScoreNormalizer`,
 which cuvis-ai 0.21.0 removed, and the raw checkpoints carry its `zscore_mean` / `zscore_std`
 buffers: run them with cuvis-ai 0.20.x. They also name cuvis-ai-unet's `DiceLoss` and
-`CrossEntropyLoss`, which cuvis-ai-unet removed after 0.6.0, so they need cuvis-ai-unet 0.6.0 as well.
+`CrossEntropyLoss`, which cuvis-ai-unet 0.7.0 removed, so they need cuvis-ai-unet 0.6.0 as well.
 The smoke configs `lentils_unet_binary.yaml` and `lentils_unet_npz.yaml` and the smoke scripts use
 cuvis-ai's built-in losses. `../lentils/` and the notebooks use `Standardize`
 (cuvis-ai 0.21.0 or later).
